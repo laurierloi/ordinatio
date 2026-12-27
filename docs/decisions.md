@@ -215,6 +215,12 @@ untouched and reported. Headings are recognized in the `#` style only.
   `community` packs can only make proposals. Signatures are not checked; the pinned commit
   and content hash are.
 - **Packs cannot define people, agents or settings.**
+- **`ord dream` is an addition.** It does on a synced folder what `ord run exec dreamer` does with a
+  team server, when a person starts it. It ignores the role's schedule and stores nothing if there
+  are more dreams than the role allows. The specification has no `guide` and
+  `focus` in a role. They keep names of an instance out of the code (INV-01), and let it direct the
+  shared skill without a copy. Claude Code is not started for an agent
+  with `model_policy_floor: local_only`.
 - `ord promote <proposal> --into <document>` is an addition. Without it, updates and
   migrations arriving as proposals would have to be copied by hand.
 - A rejected proposal is recognized by its words and sources, not by its name. People can

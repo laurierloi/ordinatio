@@ -59,6 +59,25 @@ An agent gets its own folder with only what it may see:
 Inside that folder, `ord` acts as the agent. This prevents mistakes, but a program that runs
 under your account can still open your files. See [docs/decisions.md](docs/decisions.md).
 
+An agent can also read across everything once and propose what to use, improve or structure:
+
+    ord dream                                       # with Claude Code
+    ord dream --with ~/code/alpha -- <command>...   # another program, which also reads the code
+
+It gets its task as the last argument, and can only add proposals, such as those in `dreams/`. Of several instances,
+`--ctx=<instance>` names one. To adapt it, bring your own `roles/dreamer.yaml` in a later pack:
+
+    id: dreamer
+    principal: "agent:dreamer"
+    slice: alpha                  # what it reads, with skills/** and dreams/**
+    guide: skills/dreaming/SKILL.md
+    max_proposals: 3
+    focus: Compare the plans with the code. Records in project/alpha/log/ go stale quickly.
+
+The skill and the template `dream` can be replaced in the same way. A second role with a `guide` is a
+second dreamer, and `ord dream <role>` names the one you want. Whoever starts it needs the rights
+`dream:read_coextent` and `dream:write_proposal` too.
+
 Your own documents are private until you share them:
 
     ord share work/plan.md --with user:guest        # or without --with, for everyone

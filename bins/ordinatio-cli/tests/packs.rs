@@ -356,10 +356,90 @@ fn dreaming_agents_only_dream() {
     l.ok(&["sync"]);
     l.ok(&["mount", "everything", "d", "--as", "agent:dreamer", "--dreaming"]);
     assert!(l.exists("d/open.md") && !l.exists("d/secret.md"));
-    l.write("d/dreams/x.md", "# X\n\n## Observation\n\n## Evidence\n\n## Suggestion\n");
+    l.write("d/dreams/x.md", "# X\n\n## Observation\n\n## Evidence\n\n## Suggestion\n\n## Limits\n");
     l.write("d/plain.md", "x\n");
     let (c, t) = l.ord(&["push", "d"]);
     assert!(c == 1 && t.contains("sent      dreams/x.md") && t.contains("error     plain.md"), "{t}");
     assert_eq!(l.ord(&["mount", "everything", "e", "--as", "agent:dreamer"]).0, 0);
     assert!(!l.exists("e/open.md"), "without the dreaming mode it may read nothing");
+}
+
+const ROLE: &str = "packs/scriptorium-base/roles/dreamer.yaml";
+const DREAM: &str = "# X\n\n## Observation\n\n## Evidence\n\n## Suggestion\n\n## Limits\n";
+
+/// A program in place of Claude Code. It keeps its task, and then does `more`.
+fn dreams(l: &Lab, args: &[&str], more: &str) -> (i32, String) {
+    let sh = format!("for t; do :; done; echo \"$t\" > {}; {more}", l.path("task").display());
+    l.ord(&[&["dream"], args, &["--", "sh", "-c", &sh, "sh"]].concat())
+}
+
+/// The folder that `ord dream` names when it stored nothing.
+fn kept(t: &str) -> PathBuf {
+    let at = t.split_whitespace().find(|w| w.contains("ord-dream-")).unwrap_or_else(|| panic!("{t}"));
+    PathBuf::from(at)
+}
+
+#[test]
+#[cfg(unix)]
+fn one_command_dreams_as_the_role_says() {
+    let l = Lab::new();
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/scriptorium-base/seed/team/skills/dreaming/SKILL.md");
+    l.write(&format!("{UPSTREAM}/dreaming/SKILL.md"), &fs::read_to_string(real).unwrap());
+    let role = l.read(ROLE).replace("max_proposals: 5", "max_proposals: 2") + "focus: Look at the walrus.\n";
+    l.write(ROLE, &role);
+    l.ok(&["pack", "update", "--config", "examples/team"]);
+    l.ok(&["init", "sync", "--config", "examples/team", "--as", "user:lead", "--machine", "pc"]);
+    l.write("sync/files/team/secret.md", "---\nno_dream: true\n---\nquiet\n");
+    // It takes in what is new before it starts.
+    l.write("sync/files/team/open.md", "loud\n");
+    l.write("code/main.py", "x\n");
+
+    let (c, t) = dreams(
+        &l,
+        &["--with", "code"],
+        &format!("test -f open.md && test ! -e secret.md && test $ORD_AS = agent:dreamer && mkdir -p dreams && printf '{DREAM}' > dreams/a.md"),
+    );
+    assert!(c == 0 && t.contains("dream     dreams/a.md"), "{t}");
+    assert!(l.read("sync/files/team/dreams/a.md").contains("agent:dreamer"));
+    let task = l.read("task");
+    for want in ["Follow skills/dreaming/SKILL.md", "at most 2 dreams", "Look at the walrus.", "/code. Change nothing there"] {
+        assert!(task.contains(want), "{want}\n{task}");
+    }
+
+    // An old dream does not count, and none is a valid result.
+    let (c, t) = dreams(&l, &[], "test -f dreams/a.md");
+    assert!(c == 0 && t.contains("No new dreams."), "{t}");
+
+    // Too many are not stored, and neither is the work of a program that failed.
+    let (c, t) = dreams(&l, &[], &format!("for n in b c d; do printf '{DREAM}' > dreams/$n.md; done"));
+    assert!(c == 1 && t.contains("wrote 3") && kept(&t).join("dreams/d.md").exists() && !l.exists("sync/files/team/dreams/b.md"), "{t}");
+    fs::remove_dir_all(kept(&t)).unwrap();
+    let (c, t) = dreams(&l, &[], &format!("printf '{DREAM}' > dreams/b.md; exit 3"));
+    assert!(c == 1 && kept(&t).join("dreams/b.md").exists() && !l.exists("sync/files/team/dreams/b.md"), "{t}");
+    fs::remove_dir_all(kept(&t)).unwrap();
+
+    let (c, t) = dreams(&l, &[], "exit 3");
+    assert!(c == 1 && t.contains("`sh` ended with") && !t.contains("ord-dream-"), "{t}");
+
+    // Anything else that it writes is refused.
+    let (c, t) = dreams(&l, &[], "echo x > plain.md");
+    assert!(c == 1 && t.contains("error     plain.md") && !l.exists("sync/files/team/plain.md"), "{t}");
+    fs::remove_dir_all(kept(&t)).unwrap();
+}
+
+#[test]
+fn dreaming_explains_what_is_missing() {
+    let l = Lab::ready();
+    let fails = |a: &[&str], want: &str| {
+        let (c, t) = l.ord(a);
+        assert!(c == 1 && t.contains(want), "{a:?}\n{t}");
+    };
+    fails(&["dream", "nobody", "--", "true"], "no role called `nobody`");
+    fails(&["dream", "--with", "nowhere", "--", "true"], "`nowhere` is not a folder");
+    fails(&["dream", "--as", "agent:dreamer", "--", "true"], "Only a person can start it");
+    fails(&["dream", "curator", "--", "true"], "names no guide");
+    // The starter skills of this test have none about dreaming.
+    fails(&["dream", "--", "true"], "It gets no `skills/dreaming/SKILL.md`");
+    // The dreamer of the example may read what must stay on this computer.
+    fails(&["dream"], "Claude Code was not started");
 }
