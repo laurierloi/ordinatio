@@ -1,7 +1,7 @@
 //! Help for writing documents: templates, link clean-up and previews.
 
 use crate::*;
-use ordinatio_parser::{normalize_target, yaml::write_scalar};
+use ordinatio_parser::normalize_target;
 
 /// A file-name form of a title: `Fix the login!` becomes `fix-the-login`.
 pub fn slugify(title: &str) -> String {
@@ -72,7 +72,7 @@ impl<B: Backend> Engine<B> {
             if fences == 1 && project.is_none() && bare.contains("{{project}}") {
                 continue;
             }
-            let title_text = if fences == 1 { write_scalar(title).trim_matches('"').to_owned() } else { title.to_owned() };
+            let title_text = if fences == 1 { title.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r', '\t'], " ") } else { title.to_owned() };
             out.push_str(
                 &line
                     .replace("{{domain}}", domain)

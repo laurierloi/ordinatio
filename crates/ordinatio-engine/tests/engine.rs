@@ -637,6 +637,11 @@ fn seeds_templates_links_and_graph() {
     p.commit(&me, "work", &n.path, &n.text, None).unwrap();
     let d = p.doc("work/project/alpha/tasks/fix-the-login.md");
     assert_eq!((d.doc_type.as_str(), d.project.as_deref()), ("task", Some("alpha")));
+    for title in ["Rename \"x\"", "Say \"x\" twice", r"C:\new", "Fix: \"a\": b"] {
+        let n = p.e.from_template("task", title, "work", Some("alpha")).unwrap();
+        p.commit(&me, "work", &n.path, &n.text, None).unwrap();
+        assert_eq!(ordinatio_parser::peek(n.text.as_bytes(), "title").and_then(|v| v.scalar()).as_deref(), Some(title));
+    }
     let n = p.e.from_template("task", "Other", "work", None).unwrap();
     assert!(n.path == "project/general/tasks/other.md" && !n.text.contains("{{project}}") && !n.text.contains("_template"));
     p.write("work/links.md", "See [[fix-the-login]] and [[bb:blocks::fix-the-login|it]], `[[fix-the-login]]`, [[nothing]].\n");
@@ -654,6 +659,10 @@ fn seeds_templates_links_and_graph() {
         if matches!(f, graph::GraphFormat::NQuads | graph::GraphFormat::TriG | graph::GraphFormat::Turtle) {
             assert!(x.contains("<https://ordinatio.local/ns/blackboard#blocks>") && !x.contains("src"), "{x}");
         }
+        // An address stays one, also if a pack names a prefix like its scheme, as scriptorium-base does.
+        let mut prefixes = p.e.cfg.prefix_map.prefixes.clone();
+        prefixes.insert("scr".into(), "https://ordinatio.local/ns/scr#".into());
+        assert_eq!(graph::export(&q, *f, &prefixes), x);
         if *f == graph::GraphFormat::JsonLd {
             json::Json::parse(x.trim()).unwrap();
         }
