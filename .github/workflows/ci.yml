@@ -1,0 +1,136 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  private-words:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      # The list is a secret of the repository, so it is not in here.
+      - run: tools/private-words.sh
+        env:
+          PRIVATE_WORDS: ${{ secrets.PRIVATE_WORDS }}
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4 libssl3 libzstd1
+      - if: runner.os == 'macOS'
+        # The linker looks for libraries where Homebrew puts them.
+        run: |
+          brew install openssl@3 zstd libpq rclone
+          echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib:$(brew --prefix libpq)/lib:$(brew --prefix)/lib" >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        id: rclone
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin/rclone
+          key: rclone-v1.76.1
+      # Ubuntu's own version, 1.60, crashes in the layer with which the tests imitate hashes.
+      - if: runner.os == 'Linux'
+        run: |
+          [ -x ~/go/bin/rclone ] || go install github.com/rclone/rclone@v1.76.1
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --release --no-fail-fast
+        env:
+          ORD_TEST_RCLONE: 1
+  # One `ord` for each system that needs nothing installed (NFR-03).
+  self-contained:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Linux here decides how old a system the program runs on.
+        os: [ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libssl-dev libzstd-dev
+      - if: runner.os == 'macOS'
+        run: brew install openssl@3 zstd
+      - run: deploy/self-contained.sh
+      - if: runner.os == 'Linux'
+        # An image without any of the libraries.
+        run: |
+          docker run --rm -v "$PWD:/src:ro" debian:bookworm-slim sh -ec '
+            /src/dist/ord init /tmp/s --config /src/examples/scriptorium-personal --as user:me
+            /src/dist/ord search rules'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ord-${{ matrix.os }}
+          path: dist/
+  windows:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static -L native=C:/vcpkg/installed/x64-windows-static/lib
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      # Building the libraries takes a quarter of an hour, so they are kept between runs.
+      - uses: actions/cache/restore@v4
+        id: libs
+        with:
+          path: C:/vcpkg/installed
+          key: windows-libs-1
+      - if: steps.libs.outputs.cache-hit != 'true'
+        run: |
+          C:/vcpkg/vcpkg.exe install --triplet x64-windows-static "sqlite3[core,fts5]" openssl zstd curl
+          if ($LASTEXITCODE) { exit 1 }
+          cd C:/vcpkg/installed/x64-windows-static/lib
+          # zlib's file has another name in some versions.
+          if (Test-Path libzs.lib) { Copy-Item libzs.lib zlib.lib }
+          dir
+      - if: steps.libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:/vcpkg/installed
+          key: windows-libs-1
+      - run: cargo build --release --locked -p ordinatio-cli --features self-contained
+      - run: |
+          target/release/ord init "$env:RUNNER_TEMP/s" --config examples/scriptorium-personal --as user:me
+          if ($LASTEXITCODE) { exit 1 }
+          target/release/ord search rules
+      # A second program that reads our bundles.
+      - run: pip install zstandard
+      - run: cargo test --release --no-fail-fast --features ordinatio-cli/self-contained --workspace --exclude ordinatio-server --exclude ordinatio-pg --exclude ordinatio-objects
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ord-windows
+          path: target/release/ord.exe
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libpq5 libcurl4 libssl3 libzstd1 postgresql
+      - run: cargo test --workspace --release --no-fail-fast --features ordinatio-cli/postgres
+        env:
+          ORD_TEST_PG: host=localhost user=postgres
+      - run: cargo build --release -p ordinatio-server -p ordinatio-cli --features ordinatio-cli/postgres
+      - run: deploy/drill.sh
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/Dockerfile.server -t ordinatio-server .
+      - run: docker build -f deploy/Dockerfile.cli -t ord .
+      - run: docker run --rm ord help
+      - run: docker run --rm --entrypoint ordinatio-server ordinatio-server help

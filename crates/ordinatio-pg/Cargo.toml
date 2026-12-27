@@ -1,0 +1,11 @@
+[package]
+name = "ordinatio-pg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Small safe wrapper around libpq"
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "allow"

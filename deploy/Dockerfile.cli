@@ -1,0 +1,17 @@
+# The `ord` command for sandboxes and CI jobs.
+# docker build -f deploy/Dockerfile.cli -t ord .
+FROM rust:1-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev libcurl4 libzstd1 && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked --offline -p ordinatio-cli
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git jq libcurl4 libsqlite3-0 libssl3 libzstd1 ripgrep \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --create-home ordinatio \
+    && install -d -o ordinatio -g ordinatio /workspace
+COPY --from=build /src/target/release/ord /usr/local/bin/
+USER ordinatio
+WORKDIR /workspace
+ENTRYPOINT ["ord"]

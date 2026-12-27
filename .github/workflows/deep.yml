@@ -1,0 +1,45 @@
+# Slow tests. They run once a week and by hand, not on every push, to save CI minutes:
+#   Actions > deep > Run workflow
+name: deep
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chaos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4 libssl3 libzstd1
+      - uses: actions/cache@v4
+        with:
+          path: ~/go/bin/rclone
+          key: rclone-v1.76.1
+      - run: |
+          [ -x ~/go/bin/rclone ] || go install github.com/rclone/rclone@v1.76.1
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+      - run: cargo build --release --locked -p ordinatio-cli
+      - run: TMPDIR="$RUNNER_TEMP" tools/chaos.py
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos
+          path: ${{ runner.temp }}/ord-chaos-*
+          include-hidden-files: true
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-27.1.0
+      - run: "[ -x ~/.cargo/bin/cargo-mutants ] || cargo install --locked cargo-mutants@27.1.0"
+      # Fails if a change is not noticed.
+      - run: cargo mutants -p ordinatio-policy -j 2

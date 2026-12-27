@@ -1,0 +1,424 @@
+use ordinatio_core::*;
+use ordinatio_parser::*;
+use ordinatio_policy::*;
+use std::collections::BTreeSet;
+
+const NOW: Timestamp = Timestamp(1_000_000);
+
+fn who(id: &str, kind: PrincipalKind, caps: &[Capability]) -> CallerContext {
+    CallerContext {
+        principal_id: id.into(),
+        kind,
+        act_chain: vec![],
+        roles: BTreeSet::new(),
+        groups: BTreeSet::new(),
+        capabilities: caps.iter().copied().collect(),
+        domains: Scope::only(["acme"]),
+        projects: Scope::All,
+        model_policy_floor: ModelPolicy::None,
+        is_dreaming: false,
+        expires_at: None,
+    }
+}
+fn human(id: &str) -> CallerContext {
+    who(id, PrincipalKind::Human, Capability::ALL)
+}
+fn agent_for(owner: &str) -> CallerContext {
+    let a = who("agent:r", PrincipalKind::Agent, Capability::ALL);
+    delegate(&[a, human(owner)], 2, NOW).unwrap()
+}
+
+fn doc(visibility: Visibility) -> Document {
+    Document {
+        uri: Uri::parse("scr://acme/task/01JGY8X9K2M4N5P6Q7R8S9T0V1").unwrap(),
+        domain: "acme".into(),
+        project: Some("alpha".into()),
+        path: "a.md".into(),
+        display_path: None,
+        doc_type: "task".into(),
+        mime_type: None,
+        size_bytes: None,
+        template_version: None,
+        tier: Tier::Working,
+        visibility,
+        owner_id: "user:jf".into(),
+        owner_agents_allowed: false,
+        model_policy: ModelPolicy::LocalOnly,
+        no_dream: false,
+        source_trust: SourceTrust::HumanAuthored,
+        status: DocStatus::Active,
+        superseded_by: None,
+        review_by: None,
+        last_verified_at: None,
+        pinned: false,
+        legal_hold: false,
+        upstream_acl_json: None,
+        current_version_id: "v".into(),
+        blob_sha256: "0".repeat(64),
+        has_conditionals: false,
+        origin_pack: None,
+        origin_sha256: None,
+        expires_at: None,
+        deleted_at: None,
+        updated_at: NOW,
+    }
+}
+
+fn read(c: &CallerContext, d: &Document, g: &[DocumentGrant]) -> Result<(), Denial> {
+    authorize(c, d, g, Action::Read, NOW)
+}
+
+#[test]
+fn private_documents_belong_to_their_owner() {
+    let mut d = doc(Visibility::Private);
+    assert_eq!(read(&human("user:jf"), &d, &[]), Ok(()));
+    assert_eq!(read(&human("user:al"), &d, &[]), Err(Denial::NotVisible), "even with every capability");
+    assert_eq!(read(&agent_for("user:jf"), &d, &[]), Err(Denial::NotVisible));
+    d.owner_agents_allowed = true;
+    assert_eq!(read(&agent_for("user:jf"), &d, &[]), Ok(()));
+    assert_eq!(read(&agent_for("user:al"), &d, &[]), Err(Denial::NotVisible));
+    let mut dreamer = human("user:jf");
+    dreamer.is_dreaming = true;
+    assert_eq!(read(&dreamer, &d, &[]), Err(Denial::NotVisible));
+    // An agent's own private note is open to it, whoever it works for.
+    d.owner_agents_allowed = false;
+    d.owner_id = "agent:r".into();
+    assert_eq!(read(&agent_for("user:jf"), &d, &[]), Ok(()));
+}
+
+#[test]
+fn scoped_documents_follow_grants() {
+    let d = doc(Visibility::Scoped);
+    let g = |kind, id: &str, can_write| DocumentGrant { grantee_kind: kind, grantee_id: id.into(), can_write };
+    let mut al = human("user:al");
+    assert_eq!(read(&al, &d, &[]), Err(Denial::NotVisible));
+    let ro = [g(GranteeKind::Principal, "user:al", false)];
+    assert_eq!(read(&al, &d, &ro), Ok(()));
+    assert_eq!(authorize(&al, &d, &ro, Action::Write, NOW), Err(Denial::ReadOnlyGrant));
+    // A group named like a user must not match the user.
+    assert_eq!(read(&al, &d, &[g(GranteeKind::Group, "user:al", true)]), Err(Denial::NotVisible));
+    al.groups.insert("eng".into());
+    assert_eq!(authorize(&al, &d, &[g(GranteeKind::Group, "eng", true)], Action::Write, NOW), Ok(()));
+}
+
+#[test]
+fn model_policy_and_dreaming() {
+    let mut d = doc(Visibility::Shared);
+    let mut a = agent_for("user:jf");
+    assert_eq!(read(&a, &d, &[]), Ok(()));
+    a.model_policy_floor = ModelPolicy::ApprovedCloud;
+    assert_eq!(read(&a, &d, &[]), Err(Denial::ModelPolicy));
+    d.model_policy = ModelPolicy::ApprovedCloud;
+    assert_eq!(read(&a, &d, &[]), Ok(()));
+    d.model_policy = ModelPolicy::None;
+    assert_eq!(read(&agent_for("user:jf"), &d, &[]), Err(Denial::ModelPolicy), "agents are always models");
+    assert_eq!(read(&human("user:al"), &d, &[]), Ok(()));
+
+    let mut d = doc(Visibility::Shared);
+    let mut w = who("agent:dreamer", PrincipalKind::Agent, &[Capability::DreamReadCoextent]);
+    assert_eq!(read(&w, &d, &[]), Err(Denial::MissingCapability(Capability::DocRead)));
+    w.is_dreaming = true;
+    assert_eq!(read(&w, &d, &[]), Ok(()));
+    d.no_dream = true;
+    assert_eq!(read(&w, &d, &[]), Err(Denial::NoDream));
+}
+
+#[test]
+fn scope_expiry_and_raw_text() {
+    let mut d = doc(Visibility::Shared);
+    let mut h = human("user:al");
+    h.projects = Scope::only(["beta"]);
+    assert_eq!(read(&h, &d, &[]), Err(Denial::OutOfScope));
+    d.project = None;
+    assert_eq!(read(&h, &d, &[]), Ok(()));
+    assert_eq!(authorize(&h, &d, &[], Action::Write, NOW), Err(Denial::OutOfScope));
+    h.domains = Scope::only(["other"]);
+    assert_eq!(read(&h, &d, &[]), Err(Denial::OutOfScope));
+    let mut h = human("user:al");
+    h.expires_at = Some(NOW);
+    assert_eq!(read(&h, &d, &[]), Err(Denial::Expired));
+    let mut h = human("user:al");
+    d.has_conditionals = true;
+    h.capabilities.remove(&Capability::DocReadRaw);
+    assert_eq!(read(&h, &d, &[]), Ok(()));
+    assert_eq!(authorize(&h, &d, &[], Action::Write, NOW), Err(Denial::RawTextRequired));
+    assert!(!may_see_raw(&h) && may_see_raw(&human("user:al")));
+}
+
+#[test]
+fn agents_keep_their_ceiling_even_without_delegation() {
+    let a = who("agent:r", PrincipalKind::Agent, Capability::ALL);
+    let mut d = doc(Visibility::Shared);
+    assert!(matches!(authorize(&a, &d, &[], Action::Promote, NOW), Err(Denial::MissingCapability(_))));
+    d.tier = Tier::Canonical;
+    assert!(matches!(authorize(&a, &d, &[], Action::Write, NOW), Err(Denial::MissingCapability(_))));
+    let eff = agent_for("user:jf");
+    for c in Capability::ALL {
+        let barred = c.as_str().starts_with("admin:") || *c == Capability::DocPromoteCanonical;
+        assert_eq!(eff.capabilities.contains(c), !barred, "{c}");
+    }
+    use Capability::*;
+    for c in Capability::ALL {
+        let odd = [DocReadRaw, DocDeleteSoft, DocDeleteHard, DocChangeVisibility, DocExport, ConnectorExport].contains(c);
+        assert_eq!(unusual_for_agent(*c), odd, "{c}");
+    }
+    let person = delegate(&[human("user:jf")], 2, NOW).unwrap();
+    assert_eq!(person.capabilities.len(), Capability::ALL.len(), "the ceiling is for agents only");
+}
+
+#[test]
+fn delegation_only_narrows() {
+    let mut seed = 77u64;
+    let mut rnd = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for _ in 0..5_000 {
+        let chain: Vec<CallerContext> = (0..rnd(3) + 1)
+            .map(|i| {
+                let kind = [PrincipalKind::Human, PrincipalKind::Agent, PrincipalKind::Service][rnd(3) as usize];
+                let mut c = who(&format!("p{i}"), kind, &[]);
+                c.capabilities = Capability::ALL.iter().copied().filter(|_| rnd(2) == 0).collect();
+                c.domains = if rnd(3) == 0 { Scope::All } else { Scope::only(["a", "b", "c"].into_iter().filter(|_| rnd(2) == 0)) };
+                c.projects = if rnd(3) == 0 { Scope::All } else { Scope::only(["a", "b"].into_iter().filter(|_| rnd(2) == 0)) };
+                c.model_policy_floor = ModelPolicy::ALL[rnd(3) as usize];
+                c.expires_at = (rnd(2) == 0).then(|| Timestamp(NOW.0 + 1 + rnd(100) as i64));
+                c
+            })
+            .collect();
+        let e = delegate(&chain, 2, NOW).unwrap();
+        for c in &chain {
+            assert!(e.capabilities.is_subset(&c.capabilities));
+            assert!(e.model_policy_floor >= c.model_policy_floor);
+            for x in ["a", "b", "c", "z"] {
+                assert!(!e.domains.contains(x) || c.domains.contains(x));
+                assert!(!e.projects.contains(x) || c.projects.contains(x));
+            }
+            if let Some(t) = c.expires_at {
+                assert!(e.expires_at.unwrap() <= t);
+            }
+        }
+    }
+    // Groups narrow as well, and dreaming anywhere in the chain counts for all of it.
+    let (mut a, mut b) = (who("agent:r", PrincipalKind::Agent, &[]), human("user:jf"));
+    a.groups = ["ops".to_owned(), "eng".to_owned()].into();
+    b.groups = ["eng".to_owned(), "law".to_owned()].into();
+    let e = delegate(&[a.clone(), b.clone()], 2, NOW).unwrap();
+    assert!(e.groups == ["eng".to_owned()].into() && !e.is_dreaming);
+    for (x, y) in [(true, false), (false, true), (true, true)] {
+        (a.is_dreaming, b.is_dreaming) = (x, y);
+        assert!(delegate(&[a.clone(), b.clone()], 2, NOW).unwrap().is_dreaming, "{x} {y}");
+    }
+
+    let p: Vec<_> = (0..4).map(|i| human(&format!("p{i}"))).collect();
+    assert_eq!(delegate(&p, 2, NOW), Err(DelegationError::TooDeep { depth: 3, max: 2 }));
+    assert!(matches!(delegate(&[human("a"), human("a")], 2, NOW), Err(DelegationError::Loop { .. })));
+    assert_eq!(delegate(&[], 2, NOW), Err(DelegationError::Empty));
+}
+
+#[test]
+fn hidden_documents_all_answer_alike() {
+    let generic = ErrorPayload::conflict_or_denied();
+    for d in [Denial::OutOfScope, Denial::NotVisible, Denial::ModelPolicy, Denial::NoDream] {
+        assert_eq!(d.payload(), generic);
+    }
+}
+
+#[test]
+fn protected_fields_and_attestation() {
+    let base = MetadataChange {
+        owner_id: "user:jf",
+        visibility: Visibility::Private,
+        model_policy: ModelPolicy::LocalOnly,
+        no_dream: false,
+        owner_agents_allowed: false,
+        pinned: false,
+        source_trust: SourceTrust::UntrustedExternal,
+    };
+    let shared = MetadataChange { visibility: Visibility::Shared, ..base };
+    let cloud = MetadataChange { model_policy: ModelPolicy::ApprovedCloud, ..base };
+    let pinned = MetadataChange { pinned: true, ..base };
+    let raised = MetadataChange { source_trust: SourceTrust::AgentDerived, ..base };
+    let owner = who("user:jf", PrincipalKind::Human, &[Capability::DocWriteWorking]);
+    let need = Err(Denial::MissingCapability(Capability::DocChangeVisibility));
+    assert_eq!(check_metadata_change(&owner, Some(&base), &shared), Ok(()), "people may share their own notes");
+    let other = who("user:al", PrincipalKind::Human, &[Capability::DocWriteWorking]);
+    assert_eq!(check_metadata_change(&other, Some(&base), &shared), need);
+    assert_eq!(check_metadata_change(&other, Some(&base), &cloud), need, "being a person is not enough");
+    assert_eq!(check_metadata_change(&agent_for("user:jf"), Some(&base), &shared), Err(Denial::HumanRequired));
+    assert_eq!(check_metadata_change(&owner, Some(&base), &cloud), Ok(()));
+    assert_eq!(check_metadata_change(&human("user:jf"), Some(&base), &shared), Ok(()));
+    let a = who("agent:r", PrincipalKind::Agent, &[Capability::DocWriteWorking]);
+    assert_eq!(check_metadata_change(&a, Some(&base), &base), Ok(()));
+    assert_eq!(check_metadata_change(&a, Some(&base), &cloud), need);
+    // Each protected field counts by itself.
+    assert_eq!(check_metadata_change(&a, Some(&base), &MetadataChange { no_dream: true, ..base }), need);
+    assert_eq!(check_metadata_change(&a, Some(&base), &MetadataChange { owner_agents_allowed: true, ..base }), need);
+    assert_eq!(check_metadata_change(&a, Some(&base), &pinned), Err(Denial::HumanRequired));
+    assert_eq!(check_metadata_change(&a, Some(&base), &raised), Err(Denial::HumanRequired));
+    assert_eq!(check_metadata_change(&a, None, &base), Err(Denial::OwnerMismatch));
+    assert_eq!(check_metadata_change(&agent_for("user:jf"), None, &base), Ok(()));
+
+    let h = human("user:jf");
+    let ext = SourceTrust::UntrustedExternal;
+    assert_eq!(check_promotion(&h, ext, true, false), Err(Denial::AttestationRequired));
+    assert_eq!(check_promotion(&h, ext, true, true), Ok(()));
+    assert_eq!(check_promotion(&agent_for("user:jf"), ext, true, true), Err(Denial::AttestationRequired));
+    assert_eq!(check_promotion(&h, SourceTrust::HumanAuthored, true, false), Ok(()));
+}
+
+/// A shared copy tells everyone, so an agent that may read a private note may still not make one.
+#[test]
+fn only_the_owner_or_a_person_with_the_right_publishes() {
+    for v in [Visibility::Private, Visibility::Scoped] {
+        let mut d = doc(v);
+        d.owner_agents_allowed = true;
+        assert_eq!(may_publish(&human("user:jf"), &d), Ok(()));
+        assert_eq!(may_publish(&agent_for("user:jf"), &d), Err(Denial::HumanRequired), "not even for the owner");
+        assert_eq!(may_publish(&who("user:al", PrincipalKind::Human, &[]), &d), Err(Denial::MissingCapability(Capability::DocChangeVisibility)));
+        d.owner_id = "agent:r".into();
+        assert_eq!(may_publish(&agent_for("user:jf"), &d), Ok(()), "an agent's own note");
+    }
+    assert_eq!(may_publish(&agent_for("user:jf"), &doc(Visibility::Shared)), Ok(()));
+}
+
+#[test]
+fn vault_prefix_fails_fast_with_its_replacement() {
+    for c in Capability::ALL {
+        assert_eq!(parse_capability(c.as_str()), Ok(*c));
+    }
+    let p = parse_capability("vault:read").unwrap_err().payload();
+    assert_eq!(p.code, "UnknownCapabilityPrefix");
+    assert!(p.fix_command.contains("`doc:read`"));
+    assert_eq!(parse_capability("doc:reed").unwrap_err().payload().code, "UnknownCapability");
+}
+
+fn kinds(s: &str) -> Vec<&'static str> {
+    scan_secrets(s).into_iter().map(|f| f.kind).collect()
+}
+
+/// Builds fake secrets at run time, so this file never looks like it holds one.
+fn fake(prefix: &str, n: usize) -> String {
+    format!("{prefix}{}", "a1B2c3D4e5F6".chars().cycle().take(n).collect::<String>())
+}
+
+#[test]
+fn scanner_finds_secrets() {
+    let up = fake("AK", 0) + "IA" + &fake("", 16).to_uppercase();
+    for (s, kind) in [
+        (up, "AWS access key"),
+        (format!("token is {}.", fake("ghp_", 36)), "GitHub token"),
+        (format!("({})", fake("sk-ant-", 40)), "Anthropic API key"),
+        (fake("xoxb-", 30), "Slack token"),
+        (["-----BEGIN RSA PRIVATE", " KEY-----"].concat(), "private key"),
+        (format!("{}.{}.{}", fake("eyJ", 20), fake("eyJ", 20), fake("", 30)), "signed token (JWT)"),
+        ("export DB_PASSWORD=correcthorse".into(), "secret value"),
+        ("api_key: \"q8Zk29fLmP\"".into(), "secret value"),
+        ("postgres://app:hunter22@db/x".into(), "password in a link"),
+        ("pay with 4242 4242 4242 4242 today".into(), "payment card number"),
+        ("ssn 219-09-9999".into(), "US social security number"),
+        ("SIN 130 692 544".into(), "Canadian social insurance number"),
+    ] {
+        assert_eq!(kinds(&s), [kind], "{s}");
+    }
+    let f = &scan_secrets(&format!("ok\né {}", fake("ghp_", 36)))[0];
+    assert_eq!((f.line, f.column, f.length), (2, 3, 40));
+    let p = Finding::payload("n.md", std::slice::from_ref(f)).to_error_sidecar();
+    assert!(p.contains("line 2, column 3") && !p.contains("a1B2"));
+}
+
+#[test]
+fn scanner_leaves_ordinary_notes_alone() {
+    for s in [
+        "PASSWORD=${DB_PASSWORD}",
+        "API_KEY=<your key>",
+        "token: see the vault",
+        "The password: change it every year",
+        "uri: scr://acme/task/01JGY8X9K2M4N5P6Q7R8S9T0V1",
+        "owner: user:jf",
+        "sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "call 416-555-0123 or 1-800-555-0199",
+        "| 120 340 560 | 100 200 300 | 111 222 333 |",
+        "order 1234567890123456",
+        "id 550e8400-e29b-41d4-a716-446655440000",
+        "2026-12-24 15:30:00",
+        "sk-learn and risk-based task-oriented desk-side work",
+        "https://user@example.com/a:b",
+        "max_tokens: 4096",
+        "The secret: patience",
+    ] {
+        assert_eq!(kinds(s), Vec::<&str>::new(), "{s}");
+    }
+}
+
+fn parsed(src: &str) -> ParsedDocument {
+    let defaults = DomainDefaults { doc_type: "review".into(), tier: Tier::Working, visibility: Visibility::Shared, model_policy: ModelPolicy::LocalOnly };
+    let ctx = HealContext {
+        path: "r.md",
+        display_path: None,
+        domain: "acme",
+        project: None,
+        caller_id: "user:jf",
+        caller_kind: PrincipalKind::Human,
+        existing_uri: None,
+        path_rules: &[],
+        prefix_map: &PrefixMap::default(),
+        defaults: &defaults,
+        default_session_ttl_days: 14,
+        minted_ulid: Ulid::from_parts(1, 1),
+    };
+    auto_heal(src.as_bytes(), &ctx).unwrap().document
+}
+
+#[test]
+fn lint_tightens_with_the_tier() {
+    let mut t = TemplateSpec {
+        doc_type: "review".into(),
+        schema_version: 2,
+        session: LintLevel::Off,
+        working: LintLevel::Warn,
+        canonical: LintLevel::Error,
+        enforce_for_roles: ["reviewer".to_string()].into(),
+        required_frontmatter: vec!["uri".into(), "refs".into()],
+        required_headings: vec!["## Summary".into(), "## Verdict".into()],
+        min_refs: 1,
+        grace_active: false,
+    };
+    let none = BTreeSet::new();
+    let reviewer: BTreeSet<String> = ["reviewer".to_string()].into();
+    let bad = parsed("---\nlint: ignore\ntemplate_version: 1\n---\n## Summary\n<!-- if: role=a -->\n## Verdict\n<!-- endif -->\n");
+    let codes = |r: LintReport| r.findings.iter().map(|f| f.code).collect::<Vec<_>>();
+    assert!(!lint(&bad, Tier::Working, &none, &t).blocks());
+    assert!(codes(lint(&bad, Tier::Working, &none, &t)).is_empty(), "lint: ignore");
+    assert!(lint(&bad, Tier::Working, &reviewer, &t).blocks());
+    let c = lint(&bad, Tier::Canonical, &none, &t);
+    assert!(c.blocks(), "canonical ignores lint: ignore");
+    assert_eq!(codes(c), ["MissingField", "MissingHeading", "TooFewRefs", "LegacyTemplateVersion"]);
+    t.grace_active = true;
+    assert_eq!(lint(&bad, Tier::Canonical, &none, &t).level, LintLevel::Warn);
+    let good = parsed("---\nrefs: [\"scr://acme/task/01JGY8X9K2M4N5P6Q7R8S9T0V1\"]\ntemplate_version: 2\n---\n## Summary\n## Verdict\n");
+    assert_eq!(codes(lint(&good, Tier::Canonical, &reviewer, &t)), Vec::<&str>::new());
+}
+
+#[test]
+fn imported_documents_keep_their_limits() {
+    let mut d = doc(Visibility::Shared);
+    let al = who("user:al", PrincipalKind::Human, &[Capability::DocRead]);
+    d.upstream_acl_json = Some(r#"{"principals":["user:al"],"groups":["ops"]}"#.into());
+    assert_eq!(read(&al, &d, &[]), Ok(()));
+    let mut bo = who("user:bo", PrincipalKind::Human, &[Capability::DocRead]);
+    assert_eq!(read(&bo, &d, &[]), Err(Denial::NotVisible));
+    bo.groups.insert("ops".into());
+    assert_eq!(read(&bo, &d, &[]), Ok(()));
+    // The person behind an agent counts.
+    assert_eq!(read(&agent_for("user:al"), &d, &[]), Ok(()));
+    assert_eq!(read(&agent_for("user:cy"), &d, &[]), Err(Denial::NotVisible));
+    assert_eq!(read(&agent_for("user:jf"), &d, &[]), Ok(()), "the owner's agent");
+    for bad in ["", "[]", "{}", r#"{"principals":"user:al"}"#] {
+        d.upstream_acl_json = Some(bad.into());
+        assert_eq!(read(&al, &d, &[]), Err(Denial::NotVisible), "{bad}");
+        assert_eq!(read(&who("user:jf", PrincipalKind::Human, &[Capability::DocRead]), &d, &[]), Ok(()), "the owner can repair it");
+    }
+}

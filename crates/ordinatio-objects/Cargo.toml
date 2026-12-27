@@ -1,0 +1,15 @@
+[package]
+name = "ordinatio-objects"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Object storage for the team server: S3-compatible services, and encryption with one key per object"
+
+[lints]
+workspace = true
+
+[dependencies]
+ordinatio-core.workspace = true
+ordinatio-crypto.workspace = true
+ordinatio-net.workspace = true
+ordinatio-store = { workspace = true, features = ["postgres"] }

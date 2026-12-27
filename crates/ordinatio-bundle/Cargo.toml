@@ -1,0 +1,17 @@
+[package]
+name = "ordinatio-bundle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Signed .tar.zst bundles; compression comes from the system's libzstd"
+
+[features]
+# Builds the C library into the program.
+static = ["ordinatio-crypto/static"]
+
+[dependencies]
+ordinatio-core.workspace = true
+ordinatio-crypto.workspace = true
+
+[lints.rust]
+unsafe_code = "allow"

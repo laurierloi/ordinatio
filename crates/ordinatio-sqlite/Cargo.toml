@@ -1,0 +1,15 @@
+[package]
+name = "ordinatio-sqlite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Small safe wrapper around the system SQLite library"
+
+[features]
+# Builds the C library into the program.
+static = []
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "allow"

@@ -1,0 +1,74 @@
+# A complete installation on one machine. See docs/server.md for the steps.
+name: ordinatio
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_superuser
+      POSTGRES_DB: ordinatio
+    secrets: [db_superuser]
+    volumes: ["db:/var/lib/postgresql/data", "wal:/wal"]
+    # Every change is also kept as a log file, for going back to any moment.
+    command: >-
+      postgres -c archive_mode=on -c archive_timeout=60
+      -c "archive_command=test ! -f /wal/%f && cp %p /wal/%f.part && mv /wal/%f.part /wal/%f"
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "postgres", "-d", "ordinatio"], interval: 5s, retries: 20 }
+    networks: [inside]
+    restart: unless-stopped
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.2-p0
+    volumes:
+      - ./pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./secrets/pgbouncer-users.txt:/etc/pgbouncer/userlist.txt:ro
+    depends_on: { db: { condition: service_healthy } }
+    networks: [inside]
+    restart: unless-stopped
+
+  objects:
+    # MinIO no longer publishes free images. This one is built from the same source, with
+    # security fixes, by a volunteer: https://github.com/pgsty/minio
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: server /data --certs-dir /certs
+    env_file: ./secrets/objects.env
+    # Lets `mc` inside this container accept the certificate too.
+    environment: { SSL_CERT_FILE: /certs/public.crt }
+    volumes:
+      - objects:/data
+      - ./secrets/objects.crt:/certs/public.crt:ro
+      - ./secrets/objects.key:/certs/private.key:ro
+    networks: [inside]
+    restart: unless-stopped
+
+  server:
+    image: ordinatio-server
+    build: { context: .., dockerfile: deploy/Dockerfile.server }
+    env_file: ./secrets/server.env
+    environment: { ORDINATIO_DATA: /data/ord }
+    volumes:
+      - ./server.toml:/etc/ordinatio/server.toml:ro
+      - ./secrets/objects.crt:/etc/ordinatio/objects.crt:ro
+      - ${SCRIPTORIUM:?the folder of your configuration repository}:/etc/ordinatio/scriptorium:ro
+      - data:/data
+    depends_on: { pgbouncer: { condition: service_started }, objects: { condition: service_started } }
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [inside, outside]
+    restart: unless-stopped
+
+  proxy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "certificates:/data"]
+    depends_on: [server]
+    networks: [outside]
+    restart: unless-stopped
+
+secrets:
+  db_superuser: { file: ./secrets/db_superuser }
+networks:
+  inside: { internal: true }
+  outside: {}
+volumes: { db: {}, wal: {}, objects: {}, data: {}, certificates: {} }

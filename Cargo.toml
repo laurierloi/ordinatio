@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ordinatio-core",
+    "crates/ordinatio-protocol",
+    "crates/ordinatio-parser",
+    "crates/ordinatio-policy",
+    "crates/ordinatio-sqlite",
+    "crates/ordinatio-pg",
+    "crates/ordinatio-bundle",
+    "crates/ordinatio-crypto",
+    "crates/ordinatio-net",
+    "crates/ordinatio-objects",
+    "crates/ordinatio-store",
+    "crates/ordinatio-contract",
+    "crates/ordinatio-config",
+    "crates/ordinatio-engine",
+    "crates/ordinatio-gateway-core",
+    "crates/ordinatio-driver-sync",
+    "crates/ordinatio-driver-rclone",
+    "crates/ordinatio-client",
+    "bins/ordinatio-cli",
+    "bins/ordinatio-server",
+]
+
+[workspace.package]
+license = "Apache-2.0"
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+ordinatio-core = { path = "crates/ordinatio-core" }
+ordinatio-policy = { path = "crates/ordinatio-policy" }
+ordinatio-sqlite = { path = "crates/ordinatio-sqlite" }
+ordinatio-store = { path = "crates/ordinatio-store" }
+ordinatio-contract = { path = "crates/ordinatio-contract" }
+ordinatio-config = { path = "crates/ordinatio-config" }
+ordinatio-engine = { path = "crates/ordinatio-engine" }
+ordinatio-protocol = { path = "crates/ordinatio-protocol" }
+ordinatio-gateway-core = { path = "crates/ordinatio-gateway-core" }
+ordinatio-driver-sync = { path = "crates/ordinatio-driver-sync" }
+ordinatio-driver-rclone = { path = "crates/ordinatio-driver-rclone" }
+ordinatio-bundle = { path = "crates/ordinatio-bundle" }
+ordinatio-crypto = { path = "crates/ordinatio-crypto" }
+ordinatio-net = { path = "crates/ordinatio-net" }
+ordinatio-objects = { path = "crates/ordinatio-objects" }
+ordinatio-client = { path = "crates/ordinatio-client" }
+ordinatio-pg = { path = "crates/ordinatio-pg" }
+ordinatio-parser = { path = "crates/ordinatio-parser" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+opt-level = 1

@@ -1,0 +1,12 @@
+[package]
+name = "ordinatio-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-I/O domain model and invariants"
+
+[lints]
+workspace = true
+
+[dependencies]
+

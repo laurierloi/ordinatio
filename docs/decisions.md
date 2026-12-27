@@ -1,0 +1,218 @@
+# Differences from the specification, and gaps it leaves
+
+## Dependencies
+
+The crates use only the Rust standard library, because the build environment had no
+access to crates.io. Section 3.2 lists packages for these jobs:
+
+| Specified | Used here | If you switch |
+| --- | --- | --- |
+| `serde`, `serde_json` | `ordinatio_core::json` | JSON field names already match the structs |
+| `serde_yaml_ng`, `indexmap` | `ordinatio_parser::yaml` | Healing needs the line range of each key, which `serde_yaml_ng` does not give |
+| `pulldown-cmark` | `ordinatio_parser::markdown` | Compare conditional handling with the existing tests first |
+| `sha2`, `hex`, `ulid`, `chrono`, `thiserror`, `async-trait` | Small modules in `ordinatio-core`; native async traits | Direct replacements |
+| `proptest` | Seeded generators inside the tests | Optional |
+
+The YAML reader rejects anchors, aliases, tags and multi-line keys. Such a file is left
+untouched and reported. Headings are recognized in the `#` style only.
+
+## Additions
+
+- `HealContext.defaults`: step 4 of the precedence list ("domain defaults") had no input.
+- `PrefixMap` also names the predicates for plain links, `refs`, `derived_from` and
+  `superseded_by`. INV-01 rules out fixing them in code. A plain `[[scr://...]]` link
+  gets `scr:references` in the packs and examples (confirmed on 24 December 2026).
+- Healing edits single lines rather than writing the frontmatter anew, so comments,
+  quoting and key order survive.
+
+## Interpretations to confirm
+
+1. **Default role bundles (7.3)** are not in the engine. INV-01 forbids role names there,
+   so they belong in `scriptorium-base`. Only the agent ceiling (INV-08) is built in.
+2. **Changing the owner** needs `doc:change_visibility`. People can share and unshare their
+   own documents without it (confirmed on 24 December 2026). Agents never can.
+3. **Trust claims are capped.** An agent that writes `source_trust: human_authored` gets
+   `agent_derived`. A path rule can lower the cap further, as for `inbox/mobile/`.
+4. **Private documents and nested delegation.** `owner_agents_allowed` applies to an agent
+   whose chain ends at the owner.
+5. **`model_policy: none`** blocks every agent. People can still read the document.
+6. **Domain-wide documents** can be read, but not changed, by a caller limited to projects.
+7. **Values in conditions** may contain letters, digits and `_ - . : / @`. The grammar
+   leaves `value` undefined.
+8. **A stray `endif` or `else`** hides everything back to the previous complete block,
+   since an opening tag may have been mistyped.
+9. **An unclosed code fence** does not turn off the conditional tags after it.
+
+10. **An agent's own right to dream** must also belong to the person it works for, since
+    delegation only narrows.
+11. **Folders under `attest_globs`** (`rules/`, `skills/`) steer others. Saving there always
+    needs `doc:promote_canonical`, whatever tier the file claims. Text that is not
+    `human_authored` needs a person who says that they answer for it.
+12. **A derived copy is shared**, so making one needs the right to share the source, unless
+    it is shared already. The copy keeps the source's `upstream_acl`.
+13. **Deleted documents keep their read rule.** Events and markers about them go only to
+    those who could read them.
+14. **Reading an old version** needs ownership or `doc:change_visibility`, because it may
+    date from when the document was private.
+
+## Sharing
+
+- **The state shows in the file:** `visibility`, and a generated `shared_with` line. Who
+  shared, when, and through which recursive share is kept in the journal; `ord shares` lists it.
+- **`visibility` can also be edited by hand.** Only a line that the person changed counts. An
+  old or missing line decides nothing.
+- **The latest decision wins, separately from the text.** An edit made on a computer that
+  was offline does not bring back access that was revoked meanwhile.
+- **Revoking ignores template rules, unsaved edits and the like.** Nothing should delay it.
+- **Recursive shares** cover a folder, or everything reachable by links from a document.
+  They include only documents that the caller owns, and need `--yes` after a preview. They
+  apply to what exists at that moment: later documents need the command again.
+- **Recursive revoking is exact.** It ends what came through that share. A document that
+  was also shared on its own stays shared, and the command says so.
+- **Revoking cannot recall copies.** Whoever could read a document may have kept it. In a
+  Drive or Dropbox folder, everyone with access to the folder itself can open every file
+  in it. The rules here apply to mounted folders, to `ord` and to the team database.
+- **There are two kinds of links.** The `scr://` address opens with `ord` for those who have access.
+  `ord share --link` makes a web address that opens without signing in. It exists only on a
+  team server with `policy.public_links = true`, is shown once, and ends with `ord unshare`.
+- **A file and its description are shared together.**
+
+## Files without frontmatter
+
+- `<file>.meta.yaml` holds the usual frontmatter of the file it describes. It is a document of
+  its own, but always has the owner and the readers of that file. The owner adds it; after
+  that, everyone who may edit the file may edit it.
+- If both are new, the description is stored first, so that the file is never visible with
+  other settings. After changes on two machines, the later decision about readers counts
+  for both.
+- `rdf_quads` assertions are written as `refs` and `relations`, as in Markdown files.
+
+## Transfers and bundles
+
+- **An export is for people without any role.** Conditional blocks for some readers are left
+  out, and so is every document that links to something not shared with everyone.
+- **The signature covers the list of contents.** `ord transfer import --from <key>` insists on it.
+  A valid signature does not raise the trust of a document; a person still has to.
+- **Imported documents are private** to whoever imported them, until they share or promote them.
+- `ord bundle <slice>` is the snapshot of FR-25. The projected bridge is a mounted folder that
+  happens to be a Git branch or a synced folder.
+
+## Validators
+
+- `allowed_hooks` takes files of the instance's own repository with their SHA-256. A validator
+  from a pack has to be copied there on purpose.
+- A validator gets a cleared environment, an empty folder and limited time. **It is not a
+  sandbox**: it can use the network and read files as the user who runs it.
+- Validators run with `ord validate`, not on every save. In a team, run it in CI.
+
+## Local mode
+
+- **SQLite is called directly** through a small wrapper, instead of `sqlx`. `notify` is
+  replaced by polling twice a second, which also works on synced and network folders.
+- **The storage traits are not async.** Both databases are used through blocking calls.
+  They also take the caller, because row security needs it.
+- **Journal lines have a few more fields** than section 5.6 shows: `event`, `merges`,
+  `fork`, `grants`, `shares`, `access_at`, `access_only`, `attested_by` and the lifecycle fields. Without them, a rebuild would
+  lose information. Lines in the documented form are still read.
+- **A deletion adds a version**, so that it takes part in conflict handling.
+- **After concurrent edits**, the later one is shown, and the other is kept as a conflict.
+  An edit wins over a deletion or expiry.
+- **Two files with one name**, created on different machines, are both kept. The second is
+  shown as `name~~xxxxxxxx.md`.
+- **Clocks may be wrong.** A new record is always later than all known ones.
+- **Saving a file while `ord` runs is safe,** also in mounted folders. `ord` prepares the new text
+  and looks at the file once more right before it replaces it. If the file changed, it stays, and the
+  next run takes it in as an edit. Only a save in the instant between that look and the replacement
+  could still be overwritten.
+- **Many missing files are not deleted** unless you confirm, because an unmounted folder
+  looks the same.
+- **Snapshots** are checked copies of the index. The journal is never shortened.
+- **Git history of the synced folder:** Drive and Dropbox keep old versions themselves, so
+  erasing a document there is up to that service.
+- **On your own computer, an agent's identity is a habit, not a wall.** What an agent
+  starts through `ord mount --ephemeral` or `ord run exec` acts as that agent (`ORD_AS`), and
+  so does every command inside a folder that the agent mounted. A person there adds
+  `--as user:…`. But a program that runs under your account can read the synced folder
+  directly. To hold an agent that you do not trust, use a container, another account on
+  the computer, or a team server with a token for one slice.
+
+## Remotes through rclone
+
+- **An addition.** The specification expects the program of a sync service to carry the folder.
+  `ord remote` replaces that program where there is none.
+- **`rclone bisync` is not used.** It compares files without knowing their history, and would
+  have to guess which side counts. The journal says it, so `rclone` only lists, copies and
+  deletes files that `ord` names.
+- **Objects, then the journal, then files** are sent in this order, and a journal is replaced only
+  by one that continues it. So another machine never sees a change without its explanation
+  (INV-10), and two machines with one name are stopped.
+- **A file that no journal explains is an edit by a person.** It becomes a version, or a
+  concurrent version if both sides changed. Putting back exactly an older text of the same file
+  on the remote is therefore not noticed, and the current text returns.
+- **Only stored texts are sent.** A file that `ord` refuses, for example because of a password in
+  it, stays on the machine. A desktop program would upload it.
+- **Conflict notes and error reports are not sent.** Every machine makes its own.
+- **`.ordignore` and index snapshots are not sent** either.
+- **A short gap remains.** `ord` looks at a file on the remote again just before replacing it. An
+  edit made there in the seconds after that is overwritten. Google Drive and Dropbox keep it in the
+  file's version history.
+
+## Team database
+
+- **A third role, `scr_maintenance`,** runs expiry and imports, and owns the few functions
+  that look past row security. Requests never use it. The specification has only two roles.
+- **The read rule is written once** in the migration and used in three places. Tests
+  compare it with the policy crate.
+- **Reading a document is not enough to change its links and statements.** Row security
+  asks for the same rights as for the document.
+- **Very long texts are found by their beginning.** PostgreSQL's index takes 1 MB of
+  different words for one text; beyond that, only the first 200,000 characters count.
+- **libpq, libcurl, libcrypto and libzstd are system libraries.** `ord` needs libpq only with
+  `--features postgres`, and libcurl only with `remote`, which is on by default.
+- **Schema steps are recorded** in `schema_steps`. `ord admin setup` adds the missing ones, so it
+  also updates an existing database.
+- PostgreSQL search does not fold accents, while SQLite's does.
+
+- **`ord hold`** needs `doc:delete_hard`. The specification names the flag, but no command.
+
+## Network server
+
+- **Signing in another device takes a click.** Many services answer without asking when
+  someone is signed in already, so a link alone could sign in a stranger's device. The last
+  page names the code and the person. It accepts an answer only from the same browser and
+  the same site.
+- **A token for a slice reaches nothing beside it:** no search result, address, hash or
+  older version, and no saving outside, apart from proposals. Its events say that something
+  changed elsewhere, but not what. New routes are closed to such tokens until listed.
+- **Only a person starts a scheduled agent outside its schedule**, since each window brings
+  a new allowance of proposals.
+- **Clients never see the storage's own error messages.** They are in the server's log.
+- **An agent may hold rights that agents rarely need,** such as `doc:delete_hard`. `ord admin
+  validate`, `ord admin apply` and `ord fsck` name them, but do not refuse.
+
+- **No framework.** `axum`, `rustls`, `openidconnect` and `jsonwebtoken` could not be downloaded, so HTTP/1.1
+  parsing, sign-in flows and the token format are written here. All cryptography comes
+  from OpenSSL, and all outgoing HTTPS from libcurl. This is the part that most needs a
+  review by someone else. Moving `http.rs` and `token.rs` to those packages later does not
+  change the API.
+- **No TLS in the server.** It refuses an outside address unless a proxy is promised.
+- **Storage is always encrypted on the way**, also between two containers of one machine. A storage of your own
+  gets a certificate of its own, and `ca_file` trusts it for the storage alone, not for sign-in services.
+- **Every request asks the database** whether the session, the people in the chain and their
+  rights are still valid. That costs about a millisecond, and makes revoking immediate.
+- **`scr_auth` is a fourth role,** for sign-in only. Requests cannot read sessions.
+- **Exports to other systems** are claimed and confirmed over the API, so that each version
+  leaves once. The programs that talk to Jira, Linear and others are not part of this.
+- **The `sync-journal` switch** does not exist. The server never opens a journal, except in
+  `ordinatio-server import`.
+
+## Packs
+
+- **Trust levels:** `verified` and `org_internal` packs may add and update documents.
+  `community` packs can only make proposals. Signatures are not checked; the pinned commit
+  and content hash are.
+- **Packs cannot define people, agents or settings.**
+- `ord promote <proposal> --into <document>` is an addition. Without it, updates and
+  migrations arriving as proposals would have to be copied by hand.
+- A rejected proposal is recognized by its words and sources, not by its name. People can
+  propose it again at once; agents have to wait 90 days, unless configured otherwise.

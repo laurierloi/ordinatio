@@ -1,0 +1,20 @@
+[package]
+name = "ordinatio-driver-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Puts mounted slices on an ordinary disk"
+
+[lints]
+workspace = true
+
+[dependencies]
+ordinatio-core.workspace = true
+ordinatio-gateway-core.workspace = true
+
+[dev-dependencies]
+ordinatio-config.workspace = true
+ordinatio-engine.workspace = true
+ordinatio-parser.workspace = true
+ordinatio-protocol.workspace = true
+ordinatio-store.workspace = true

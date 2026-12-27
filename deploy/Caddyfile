@@ -1,0 +1,10 @@
+# Caddy gets and renews the certificate for this name by itself.
+ordinatio.example.com {
+	# The server trusts this header, so what a visitor sends in it must not get through.
+	reverse_proxy server:8420 {
+		header_up X-Forwarded-For {remote_host}
+		# Event streams must not be held back.
+		flush_interval -1
+	}
+	header Strict-Transport-Security "max-age=31536000"
+}

@@ -1,0 +1,23 @@
+[package]
+name = "ordinatio-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Commit, promote, reap, sync and generated views"
+
+[lints]
+workspace = true
+
+[features]
+postgres = ["ordinatio-store/postgres"]
+
+[dependencies]
+ordinatio-config.workspace = true
+ordinatio-core.workspace = true
+ordinatio-parser.workspace = true
+ordinatio-policy.workspace = true
+ordinatio-protocol.workspace = true
+ordinatio-store.workspace = true
+
+[dev-dependencies]
+ordinatio-contract.workspace = true

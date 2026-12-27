@@ -1,0 +1,6 @@
+id: work
+description: The work domain, without session notes
+domains: [work]
+exclude: ["session/**"]
+budget:
+  max_files: 2000

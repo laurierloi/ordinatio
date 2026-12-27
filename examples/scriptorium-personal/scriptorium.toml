@@ -1,0 +1,127 @@
+[instance]
+id = "personal"
+ordinatio_compat = ">=0.1, <0.2"
+default_unscoped_project = "general"
+default_session_ttl_days = 14
+max_delegation_depth = 2
+
+[assets]
+passthrough_globs = ["assets/**", "*.png", "*.pdf", "*.m4a", "*.canvas"]
+max_blob_bytes = 26214400
+lazy_threshold_bytes = 10485760
+allow_inline_text_types = [".csv", ".json", ".toml", ".txt"]
+
+[validators]
+# `ord validate` runs these files, and only while they have exactly this content.
+allowed_hooks = ["validators/shapes.py sha256:6baa1db85deb9023e86650ea7c22f7fa274fdd1cb53316c6d30dcf19185e46ae"]
+
+[policy]
+proposal_globs = ["inbox/proposals/**", "dreams/**"]
+attest_globs = ["rules/**", "skills/**"]
+pack_updates_path = "inbox/proposals/pack-updates"
+schema_migrations_path = "inbox/proposals/schema-migrations"
+transfers_path = "inbox/transfers"
+rejection_cooldown_days = 90
+
+[sync]
+ignore = []
+
+[rdf.prefixes]
+scr = "https://ordinatio.local/ns/scr#"
+prov = "http://www.w3.org/ns/prov#"
+bb = "https://ordinatio.local/ns/blackboard#"
+zk = "https://ordinatio.local/ns/zettelkasten#"
+
+[rdf.predicates]
+link = "scr:references"
+refs = "scr:references"
+derived_from = "prov:wasDerivedFrom"
+superseded_by = "scr:supersededBy"
+
+[[rdf.literals]]
+key = "stage"
+predicate = "bb:status"
+datatype = "xsd:string"
+
+[[path_rules]]
+glob = "rules/**"
+type = "rule"
+tier = "canonical"
+visibility = "shared"
+
+[[path_rules]]
+glob = "skills/**"
+type = "skill"
+tier = "canonical"
+visibility = "shared"
+
+[[path_rules]]
+glob = "memories/**"
+type = "memory"
+tier = "canonical"
+visibility = "shared"
+
+[[path_rules]]
+glob = "refs/**"
+type = "ref"
+tier = "working"
+source_trust = "untrusted_external"
+model_policy = "local_only"
+
+[[path_rules]]
+glob = "project/*/**"
+tier = "working"
+visibility = "shared"
+
+[[path_rules]]
+glob = "project/*/tasks/**"
+type = "task"
+tier = "working"
+visibility = "shared"
+
+[[path_rules]]
+glob = "project/*/reviews/**"
+type = "review"
+tier = "working"
+visibility = "shared"
+
+[[path_rules]]
+glob = "inbox/proposals/**"
+type = "proposal"
+tier = "working"
+visibility = "shared"
+
+[[path_rules]]
+glob = "inbox/transfers/**"
+tier = "working"
+visibility = "private"
+source_trust = "untrusted_external"
+model_policy = "local_only"
+
+[[path_rules]]
+glob = "inbox/mobile/**"
+tier = "session"
+visibility = "private"
+source_trust = "untrusted_external"
+ttl_days = 14
+
+[[path_rules]]
+glob = "dreams/**"
+type = "dream"
+tier = "working"
+visibility = "shared"
+
+[[path_rules]]
+glob = "session/**"
+tier = "session"
+visibility = "private"
+
+[[path_rules]]
+glob = "private/**"
+tier = "working"
+visibility = "private"
+
+[[path_rules]]
+glob = "assets/**"
+type = "asset"
+visibility = "shared"

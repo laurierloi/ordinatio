@@ -1,0 +1,7 @@
+# `cargo mutants` changes the code in small ways, and expects that a test fails each time.
+# These files decide who may see and do what, so every change there must be noticed.
+examine_globs = [
+    "crates/ordinatio-policy/src/access.rs",
+    "crates/ordinatio-policy/src/capability.rs",
+    "crates/ordinatio-policy/src/delegation.rs",
+]

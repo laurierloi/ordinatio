@@ -1,0 +1,23 @@
+[package]
+name = "ordinatio-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Blob, metadata and journal storage"
+
+[lints]
+workspace = true
+
+[features]
+# PostgreSQL support; needs the libpq client library.
+postgres = ["dep:ordinatio-pg"]
+
+[dependencies]
+ordinatio-pg = { workspace = true, optional = true }
+ordinatio-core.workspace = true
+ordinatio-policy.workspace = true
+ordinatio-parser.workspace = true
+ordinatio-sqlite.workspace = true
+
+[dev-dependencies]
+ordinatio-contract.workspace = true

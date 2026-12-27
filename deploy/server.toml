@@ -1,0 +1,50 @@
+# Settings of the team server. `env:NAME` takes a value from the environment, so that no
+# secret has to stand in this file.
+
+# The address that people type. Tokens are only valid for exactly this one.
+public_url = "https://ordinatio.example.com"
+listen = "0.0.0.0:8420"
+# This server speaks plain HTTP. It starts on an outside address only with this promise
+# that a proxy with TLS stands in front of it.
+behind_tls_proxy = true
+# Prometheus reads /metrics here. Keep it inside the private network.
+metrics_listen = "0.0.0.0:9420"
+# otlp_endpoint = "http://collector:4318"
+
+# The Scriptorium repository, checked out, and a private folder for signing keys.
+config = "/etc/ordinatio/scriptorium"
+data = "/data"
+
+[database]
+# Three logins with different rights. All may go through PgBouncer in transaction mode.
+runtime = "env:ORD_DB_RUNTIME"
+maintenance = "env:ORD_DB_MAINTENANCE"
+auth = "env:ORD_DB_AUTH"
+connections = 16
+
+[storage]
+kind = "s3"
+endpoint = "env:S3_ENDPOINT"
+region = "us-east-1"
+bucket = "ordinatio"
+access_key = "env:S3_ACCESS_KEY"
+secret_key = "env:S3_SECRET_KEY"
+# Trusted for this storage only, in place of the system's certificates. Remove the line for
+# a service with a public certificate, such as Amazon S3.
+ca_file = "objects.crt"
+# With `true`, people load files from the storage itself, with links that work for five
+# minutes. The endpoint above must then be an address that they can reach.
+direct_downloads = false
+# With this line every object is encrypted with a key of its own, so that erasing a
+# document also makes old backups of the storage unreadable. Losing the file loses all
+# documents: keep a copy apart from the storage. Make it with
+#   ordinatio-server object-key 2026 > object-keys
+# key_file = "/run/secrets/object-keys"
+# Objects that nothing refers to are removed after this time.
+garbage_hours = 24
+
+[limits]
+connections = 512
+event_streams = 200
+requests_per_second = 50        # for each session
+open_requests_per_second = 2    # for each address that is not signed in

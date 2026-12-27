@@ -1,0 +1,24 @@
+[pack]
+name = "scriptorium-knowledge"
+description = "Blackboard cards and a Zettelkasten"
+
+[rdf.prefixes]
+bb = "https://ordinatio.local/ns/blackboard#"
+zk = "https://ordinatio.local/ns/zettelkasten#"
+
+[[rdf.literals]]
+key = "stage"
+predicate = "bb:status"
+datatype = "xsd:string"
+
+[[path_rules]]
+glob = "blackboard/**"
+type = "card"
+tier = "working"
+visibility = "shared"
+
+[[path_rules]]
+glob = "zettel/**"
+type = "zettel"
+tier = "working"
+visibility = "shared"

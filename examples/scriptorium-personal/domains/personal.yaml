@@ -1,0 +1,5 @@
+name: personal
+default_type: note
+default_tier: working
+default_visibility: private
+model_policy: local_only

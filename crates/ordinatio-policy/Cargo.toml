@@ -1,0 +1,13 @@
+[package]
+name = "ordinatio-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Capabilities, access decisions, delegation, secret scanning and linting"
+
+[lints]
+workspace = true
+
+[dependencies]
+ordinatio-core.workspace = true
+ordinatio-parser.workspace = true

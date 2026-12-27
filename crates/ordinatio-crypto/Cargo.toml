@@ -1,0 +1,15 @@
+[package]
+name = "ordinatio-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Small safe wrapper around OpenSSL's libcrypto; no algorithm is implemented here"
+
+[features]
+# Builds the C library into the program.
+static = []
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "allow"

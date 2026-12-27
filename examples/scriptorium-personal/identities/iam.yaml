@@ -1,0 +1,25 @@
+# People and agents of this instance. The bundle names are yours to choose.
+bundles:
+  contributor: ["doc:read", "doc:write_session", "doc:write_working", "doc:propose_canonical", "doc:delete_soft", "doc:restore", "graph:read", "connector:read"]
+  maintainer: ["doc:read", "doc:read_raw", "doc:write_session", "doc:write_working", "doc:propose_canonical", "doc:promote_canonical", "doc:delete_soft", "doc:restore", "doc:change_visibility", "doc:export", "graph:read", "connector:read", "connector:export", "admin:slices"]
+  task_agent: ["doc:read", "doc:write_session", "graph:read"]
+  researcher: ["doc:read", "doc:write_session", "graph:read", "connector:read"]
+  dreamer: ["dream:read_coextent", "dream:write_proposal", "graph:read"]
+groups:
+  household: ["user:me", "user:guest"]
+principals:
+  - id: "user:me"
+    kind: human
+    bundles: [maintainer]
+    domains: ["*"]
+  - id: "user:guest"
+    kind: human
+    bundles: [contributor]
+    domains: [personal]
+  - id: "agent:helper"
+    kind: agent
+    bundles: [task_agent]
+    capabilities: ["doc:write_working", "doc:propose_canonical"]
+    roles: [reviewer]
+    domains: ["*"]
+    model_policy_floor: local_only

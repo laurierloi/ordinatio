@@ -1,0 +1,12 @@
+[package]
+name = "ordinatio-parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-I/O frontmatter, auto-heal, conditional rendering and link extraction"
+
+[lints]
+workspace = true
+
+[dependencies]
+ordinatio-core.workspace = true

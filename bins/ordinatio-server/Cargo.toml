@@ -1,0 +1,26 @@
+[package]
+name = "ordinatio-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The team server: HTTP API, sign-in, tokens and scheduled care"
+
+[lints]
+workspace = true
+
+[dependencies]
+ordinatio-config.workspace = true
+ordinatio-core.workspace = true
+ordinatio-crypto.workspace = true
+ordinatio-engine = { workspace = true, features = ["postgres"] }
+ordinatio-net.workspace = true
+ordinatio-objects.workspace = true
+ordinatio-parser.workspace = true
+ordinatio-pg.workspace = true
+ordinatio-policy.workspace = true
+ordinatio-protocol.workspace = true
+ordinatio-store = { workspace = true, features = ["postgres"] }
+
+[dev-dependencies]
+ordinatio-client.workspace = true
+ordinatio-contract.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "ordinatio-driver-rclone"
+version.workspace = true
+edition.workspace = true
+description = "Exchanges a synced folder with any storage that rclone can reach"
+
+[lints]
+workspace = true
+
+[dependencies]
+ordinatio-core.workspace = true
+ordinatio-driver-sync.workspace = true
+ordinatio-engine.workspace = true
+ordinatio-gateway-core.workspace = true
+ordinatio-parser.workspace = true
+ordinatio-store.workspace = true
+
+[dev-dependencies]
+ordinatio-config.workspace = true
+ordinatio-protocol.workspace = true

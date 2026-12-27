@@ -1,0 +1,39 @@
+[package]
+name = "ordinatio-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The ord command"
+
+[[bin]]
+name = "ord"
+path = "src/main.rs"
+
+[features]
+default = ["remote"]
+# `ord login` and everything that works with a server; needs libcurl.
+remote = ["dep:ordinatio-client", "dep:ordinatio-net"]
+# Adds `ord migrate` and `ord admin`; needs the libpq client library.
+postgres = ["ordinatio-engine/postgres", "ordinatio-store/postgres"]
+# Builds the C libraries into `ord`; see `deploy/self-contained.sh`.
+self-contained = ["dep:ordinatio-sqlite", "ordinatio-sqlite/static", "ordinatio-bundle/static", "ordinatio-net?/static"]
+
+[lints]
+workspace = true
+
+[dependencies]
+ordinatio-bundle.workspace = true
+ordinatio-client = { workspace = true, optional = true }
+ordinatio-config.workspace = true
+ordinatio-core.workspace = true
+ordinatio-driver-rclone.workspace = true
+ordinatio-driver-sync.workspace = true
+ordinatio-engine.workspace = true
+ordinatio-gateway-core.workspace = true
+ordinatio-net = { workspace = true, optional = true }
+ordinatio-parser.workspace = true
+ordinatio-policy.workspace = true
+ordinatio-protocol.workspace = true
+ordinatio-crypto.workspace = true
+ordinatio-sqlite = { workspace = true, optional = true }
+ordinatio-store.workspace = true

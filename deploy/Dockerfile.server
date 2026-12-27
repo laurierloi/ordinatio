@@ -1,0 +1,18 @@
+# docker build -f deploy/Dockerfile.server -t ordinatio-server .
+FROM rust:1-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev libpq5 libcurl4 libzstd1 && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked --offline -p ordinatio-server -p ordinatio-cli --features ordinatio-cli/postgres
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git libcurl4 libpq5 libsqlite3-0 libssl3 libzstd1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --create-home --home-dir /home/ordinatio ordinatio \
+    && install -d -o ordinatio -g ordinatio -m 700 /data
+COPY --from=build /src/target/release/ordinatio-server /src/target/release/ord /usr/local/bin/
+USER ordinatio
+VOLUME /data
+EXPOSE 8420
+ENTRYPOINT ["ordinatio-server", "--settings", "/etc/ordinatio/server.toml"]
+CMD ["run"]
