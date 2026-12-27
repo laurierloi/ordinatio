@@ -20,7 +20,8 @@ type Prefixes = BTreeMap<String, String>;
 
 fn iri(s: &str, p: &Prefixes) -> String {
     let full = match s.split_once(':') {
-        Some((a, b)) if p.contains_key(a) => format!("{}{b}", p[a]),
+        // `scr://…` is an address, also where a pack names a prefix `scr`.
+        Some((a, b)) if p.contains_key(a) && !b.starts_with("//") => format!("{}{b}", p[a]),
         _ => s.to_owned(),
     };
     // Characters that an IRI reference cannot contain are escaped.
