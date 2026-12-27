@@ -6,8 +6,8 @@ handling and a graph behind them. It implements the design specification
 
 > **Early software: expect bugs, and keep a backup of your notes.** Please report what you find.
 >
-> - The latest version was tested only on Linux. Earlier ones also passed their tests on macOS and
->   Windows.
+> - GitHub runs the tests on Linux, macOS and Windows, but nobody has used `ord` on a real Windows
+>   computer yet, and the team server is not tested there.
 > - Syncing with the real Google Drive or Dropbox was never tested, only with stand-ins.
 > - Do not put the team server on the internet yet. Nobody outside the project has reviewed its
 >   sign-in, token and access code.
