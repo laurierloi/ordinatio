@@ -161,6 +161,29 @@ fn a_document_from_start_to_finish() {
     assert_eq!(l.ok(&["sync"]), "Everything is up to date.\n");
 }
 
+/// `ord new` in a mounted folder writes there. It once stored an empty document behind the folder.
+#[test]
+fn new_documents_start_in_the_mounted_folder() {
+    let l = Lab::new();
+    l.ok(&["mount", "work", "m", "--as", "agent:helper"]);
+    assert!(l.read("m/_index.md").contains("`ord push`"));
+    let inside = |a: &[&str]| {
+        let o = l.cmd(a).current_dir(l.dir.join("m")).output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap())
+    };
+    let new = ["new", "task", "Fix login", "--domain", "work", "--project", "alpha"];
+    let (c, t) = inside(&new);
+    assert!(c == 0 && t.contains("ord push"), "{t}");
+    let f = "project/alpha/tasks/fix-login.md";
+    assert!(l.exists(&format!("m/{f}")) && !l.exists(&format!("sync/files/work/{f}")));
+    l.edit(&format!("m/{f}"), "## Goal", "## Goal\nwalrus");
+    assert_eq!(inside(&new).0, 1, "an existing file is kept");
+    assert!(l.read(&format!("m/{f}")).contains("walrus"));
+    l.ok(&["push", "m"]);
+    let stored = l.read(&format!("sync/files/work/{f}"));
+    assert!(stored.contains("walrus") && stored.contains("owner: agent:helper"), "{stored}");
+}
+
 #[test]
 fn mounted_slices() {
     let l = Lab::new();

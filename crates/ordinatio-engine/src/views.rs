@@ -208,6 +208,7 @@ impl<B: Backend> Engine<B> {
         let mut index = format!("# Slice `{id}`\n\n");
         let writable = entries.iter().filter(|e| e.mode == FileMode::ReadWrite).count();
         let _ = writeln!(index, "{} documents, {writable} of them editable. This file is generated.\n", entries.len());
+        index.push_str("Edits and new files stay in this folder, and nobody else sees them, until `ord push` stores them.\n\n");
         if truncated {
             index.push_str("> Some documents were left out because of the slice's budget. Use `ord search` to find others.\n\n");
         }

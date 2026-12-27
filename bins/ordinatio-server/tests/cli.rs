@@ -121,6 +121,12 @@ fn working_with_a_server() {
     let path = new.lines().next().unwrap().to_owned();
     l.ok(&["mount", "everything", "m"]);
     assert!(l.read(&format!("m/{path}")).contains("First idea"));
+    // Inside the mounted folder, a new document waits there for `ord push`.
+    let o = l.cmd(&["new", "task", "Second idea", "--domain", "work"]).current_dir(l.dir.join("m")).output().unwrap();
+    assert!(String::from_utf8(o.stdout).unwrap().contains("ord push"));
+    assert!(l.fails(&["show", &path.replace("first", "second")]).contains("not"));
+    assert!(l.ok(&["push", "m"]).contains("second-idea.md"));
+    assert!(l.ok(&["show", &path.replace("first", "second")]).contains("Second idea"));
     l.write("m/work/plan.md", &format!("# Plan\n\nThe zebra crosses.\n\nSee [[{}]].\n", new.lines().nth(1).unwrap()));
     assert!(l.ok(&["push", "m"]).contains("plan.md"));
     assert!(l.ok(&["search", "zebra"]).contains("work/plan.md"));

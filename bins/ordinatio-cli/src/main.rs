@@ -63,7 +63,7 @@ Sharing your own documents
   ord shares                                  What is shared, with whom, since when
 Folders for agents
   ord mount <slice> <dir> [--watch] [--dreaming] [--ephemeral -- <command>...]
-  ord push <dir> [--confirm-deletes]
+  ord push <dir> [--confirm-deletes]          Store what changed in the folder; until then nobody else sees it
   ord render <path> --role <r> [--group <g>]  Preview conditional text
   ord blob fetch <uri> [--out <file>]
 Packs and templates
@@ -517,6 +517,9 @@ fn new(raw: &[String], g: &Global) -> Out {
     if a.flag("print") {
         return done(n.text.clone(), obj(vec![("path", Json::Str(format!("{domain}/{}", n.path))), ("text", Json::Str(n.text))]));
     }
+    if let Place::Mount { root, state, .. } = place(&s, "./_") {
+        return draft(&root, &state, &domain, &n.path, &n.text);
+    }
     let q = CommitRequest {
         domain: domain.clone(),
         path: n.path.clone(),
@@ -534,6 +537,22 @@ fn new(raw: &[String], g: &Global) -> Out {
             ("file", Json::Str(file.display().to_string())),
             ("version_id", Json::Str(r.version_id)),
         ]),
+    )
+}
+
+/// A new document in a mounted folder, for `ord push` to store once it is filled in.
+fn draft(root: &Path, m: &MountState, domain: &str, path: &str, text: &str) -> Out {
+    let rel = if m.domain_prefixed { format!("{domain}/{path}") } else { path.to_owned() };
+    let file = root.join(&rel);
+    let failed = |e| io_problem(&format!("`{rel}` cannot be written."), e);
+    if let Some(d) = file.parent() {
+        fs::create_dir_all(d).map_err(failed)?;
+    }
+    // Never over an existing file.
+    fs::File::create_new(&file).and_then(|mut f| f.write_all(text.as_bytes())).map_err(failed)?;
+    done(
+        format!("{}\nNot stored yet. Fill it in, then: ord push {}\n", file.display(), root.display()),
+        obj(vec![("path", Json::Str(format!("{domain}/{path}"))), ("file", Json::Str(file.display().to_string()))]),
     )
 }
 

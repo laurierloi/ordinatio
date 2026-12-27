@@ -188,7 +188,11 @@ impl<B: Backend> Engine<B> {
         let by_project = t.and_then(|t| t.default_path.as_ref()).zip(d.project.as_ref()).map(|(p, x)| p.replace("{{project}}", x));
         let plain = t.and_then(|t| t.default_domain_path.clone()).or_else(|| t.and_then(|t| t.default_path.clone()).filter(|p| !p.contains("{{project}}")));
         match by_project.or(plain) {
-            Some(p) => Ok(p.replace("{{slug}}", &slug)),
+            Some(p) => {
+                // With a path such as `x/{{slug}}/MAIN.md`, the folder carries the name.
+                let folder = p.split_once("{{slug}}/").filter(|(_, f)| f.eq_ignore_ascii_case(name)).and_then(|_| shown.rsplit('/').nth(1));
+                Ok(p.replace("{{slug}}", &folder.map_or(slug, author::slugify)))
+            }
             None => Err(unprocessable(
                 "PathNeeded",
                 format!("There is no default folder for the type `{doc_type}`."),

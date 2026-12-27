@@ -55,6 +55,9 @@ untouched and reported. Headings are recognized in the `#` style only.
 14. **Reading an old version** needs ownership or `doc:change_visibility`, because it may
     date from when the document was private.
 
+15. **`ord new` in a mounted folder** writes the document there, and `ord push` stores it once it
+    is filled in. Elsewhere it stores the document at once.
+
 ## Sharing
 
 - **The state shows in the file:** `visibility`, and a generated `shared_with` line. Who

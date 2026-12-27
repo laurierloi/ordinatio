@@ -25,7 +25,16 @@ impl Lab {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         copy(&repo.join("examples/scriptorium-team"), &d.join("examples/team"));
         copy(&repo.join("packs"), &d.join("packs"));
-        Self(d.canonicalize().unwrap())
+        let l = Self(d.canonicalize().unwrap());
+        // The tests change and remove skills, so they bring their own.
+        fs::remove_dir_all(l.path(UPSTREAM)).unwrap();
+        for f in ["use-templates", "propose-knowledge", "cite-external-truth"] {
+            l.write(
+                &format!("{UPSTREAM}/how-to-{f}.md"),
+                &format!("---\nname: how-to-{f}\ndescription: Use when testing.\n---\n# How to {f}\n\n## Steps\n\nx\n"),
+            );
+        }
+        l
     }
     fn ready() -> Self {
         let l = Self::new();
@@ -86,11 +95,11 @@ fn packs_are_pinned_and_verified() {
     let lock = l.read("examples/team/scriptorium.lock");
     assert_eq!(lock.matches("[[pack]]").count(), 3);
     let t = l.ok(&["init", "sync", "--config", "examples/team", "--as", "user:lead"]);
-    assert!(t.contains("Added 6 starter documents"), "{t}");
+    assert!(t.contains("Added 5 starter documents"), "{t}");
     assert!(l.exists("sync/files/team/rules/architecture-invariants.md"));
     // A community pack may only propose.
-    assert!(!l.exists("sync/files/team/skills/how-to-link-ideas.md"));
-    let p = l.read(&format!("{UPDATES}/knowledge/skills/how-to-link-ideas.md"));
+    assert!(!l.exists("sync/files/team/skills/linking-ideas/SKILL.md"));
+    let p = l.read(&format!("{UPDATES}/knowledge/skills/linking-ideas/SKILL.md"));
     assert!(p.contains("source_trust: untrusted_external") && p.contains("type: proposal"), "{p}");
     // Changing the source has no effect until the pin moves.
     l.edit(&format!("{UPSTREAM}/how-to-use-templates.md"), "## Steps", "## Steps\n\nNEW");
@@ -140,7 +149,7 @@ fn updates_never_overwrite_local_changes() {
     assert!(!l.exists(&format!("{UPDATES}/base/skills/how-to-use-templates.md")));
     assert_eq!(l.ok(&["apply"]), "Everything matches the configuration.\n");
     // Text from a community pack needs someone to vouch for it.
-    let p = "team/inbox/proposals/pack-updates/knowledge/skills/how-to-link-ideas.md";
+    let p = "team/inbox/proposals/pack-updates/knowledge/skills/linking-ideas/SKILL.md";
     let (c, t) = l.ord(&["promote", p, "--to", "canonical", "--type", "skill"]);
     assert!(c == 1 && t.contains("--attest-trust"), "{t}");
     l.ok(&["promote", p, "--to", "canonical", "--type", "skill", "--attest-trust"]);
@@ -192,7 +201,7 @@ fn git_packs_ignore_moved_tags() {
     l.ok(&["pack", "update", "--config", "examples/team"]);
     let first = l.read("examples/team/scriptorium.lock");
     l.ok(&["init", "sync", "--config", "examples/team", "--as", "user:lead"]);
-    l.edit("packs/scriptorium-knowledge/seed/team/skills/how-to-link-ideas.md", "## Steps", "## Steps\n\nMOVED");
+    l.edit("packs/scriptorium-knowledge/seed/team/skills/linking-ideas/SKILL.md", "# Linking ideas", "# Linking ideas\n\nMOVED");
     git(&["commit", "-qam", "two"]);
     git(&["tag", "-f", "v0.1.0"]);
     // Another machine without a cache still gets the pinned commit.
@@ -277,7 +286,7 @@ fn templates_migrate_through_proposals() {
 fn exports_leave_nothing_private_behind() {
     let l = Lab::ready();
     l.write("sync/files/team/private/p.md", "hidden\n");
-    l.write("sync/files/team/skills/s.md", "# S\n\n## When to use\nx\n\n## Steps\ny\n");
+    l.write("sync/files/team/skills/s.md", "---\nname: s\ndescription: Use when testing.\n---\n# S\n\n## Steps\ny\n");
     l.ok(&["sync"]);
     let t = l.ok(&["pack", "export", "team/skills/s.md"]);
     assert!(!t.contains("uri:") && !t.contains("owner:") && !t.contains("user:lead") && t.contains("## Steps"), "{t}");
