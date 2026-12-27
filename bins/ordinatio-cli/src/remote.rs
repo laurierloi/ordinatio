@@ -668,6 +668,9 @@ fn new(raw: &[String], l: &Link) -> Out {
     if a.flag("print") {
         return done(text(&n, "text"), obj(vec![("path", s(&path)), ("text", s(text(&n, "text")))]));
     }
+    if let Ok((root, _, m)) = mounted(l, "./_") {
+        return crate::draft(&root, &m, &domain, text(&n, "path"), text(&n, "text"));
+    }
     let q = CommitRequest {
         domain,
         path: text(&n, "path").to_owned(),
