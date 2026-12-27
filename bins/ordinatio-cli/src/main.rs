@@ -6,6 +6,7 @@
 mod args;
 mod bundle;
 mod diff;
+mod dream;
 mod instance;
 mod packs;
 #[cfg(feature = "remote")]
@@ -63,6 +64,9 @@ Sharing your own documents
   ord shares                                  What is shared, with whom, since when
 Folders for agents
   ord mount <slice> <dir> [--watch] [--dreaming] [--ephemeral -- <command>...]
+  ord dream [<role>] [--with <folder>]... [-- <command>...]
+                                              Let an agent read across everything once and
+                                              propose what to use, improve or structure
   ord push <dir> [--confirm-deletes]          Store what changed in the folder; until then nobody else sees it
   ord render <path> --role <r> [--group <g>]  Preview conditional text
   ord blob fetch <uri> [--out <file>]
@@ -334,6 +338,7 @@ fn run(a: &[String], g: &Global) -> Out {
         "unshare" => unshare(rest, g),
         "shares" => shares(rest, g),
         "mount" => mount(rest, g),
+        "dream" => dream::dream(rest, g),
         "push" => push(rest, g),
         "render" => render(rest, g),
         "blob" => blob(rest, g),

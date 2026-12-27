@@ -262,6 +262,10 @@ pub struct RoleConfig {
     pub max_tokens: Option<u64>,
     /// Consecutive failures after which the job must stop.
     pub max_failures: u64,
+    /// Path of the document that says how the job is done. `ord dream` needs it.
+    pub guide: Option<String>,
+    /// What to look at in this instance, in words for the agent. `ord dream` passes it on.
+    pub focus: Option<String>,
 }
 
 /// One allowed step of a document migration (T3-07).
@@ -936,6 +940,8 @@ fn role(file: &str, v: &Value) -> Res<RoleConfig> {
         max_proposals: t.num("max_proposals")?.unwrap_or(5),
         max_tokens: t.num("max_tokens")?,
         max_failures: t.num("max_failures")?.unwrap_or(3),
+        guide: t.text("guide")?,
+        focus: t.text("focus")?,
     };
     t.done()?;
     Ok(r)
