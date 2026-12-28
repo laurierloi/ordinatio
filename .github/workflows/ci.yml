@@ -1,3 +1,4 @@
+# macOS has its own workflow, macos.yml, which runs only by hand.
 name: ci
 on: [push, pull_request]
 permissions:
@@ -13,30 +14,18 @@ jobs:
         env:
           PRIVATE_WORDS: ${{ secrets.PRIVATE_WORDS }}
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4 libssl3 libzstd1
-      - if: runner.os == 'macOS'
-        # The linker looks for libraries where Homebrew puts them.
-        run: |
-          brew install openssl@3 zstd libpq rclone
-          echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib:$(brew --prefix libpq)/lib:$(brew --prefix)/lib" >> "$GITHUB_ENV"
-      - if: runner.os == 'Linux'
-        id: rclone
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4 libssl3 libzstd1
+      - id: rclone
         uses: actions/cache@v4
         with:
           path: ~/go/bin/rclone
           key: rclone-v1.76.1
       # Ubuntu's own version, 1.60, crashes in the layer with which the tests imitate hashes.
-      - if: runner.os == 'Linux'
-        run: |
+      - run: |
           [ -x ~/go/bin/rclone ] || go install github.com/rclone/rclone@v1.76.1
           echo "$HOME/go/bin" >> "$GITHUB_PATH"
       - run: cargo fmt --all --check
@@ -46,29 +35,21 @@ jobs:
           ORD_TEST_RCLONE: 1
   # One `ord` for each system that needs nothing installed (NFR-03).
   self-contained:
-    strategy:
-      fail-fast: false
-      matrix:
-        # The oldest Linux here decides how old a system the program runs on.
-        os: [ubuntu-22.04, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # The oldest Linux here decides how old a system the program runs on.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libssl-dev libzstd-dev
-      - if: runner.os == 'macOS'
-        run: brew install openssl@3 zstd
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libssl-dev libzstd-dev
       - run: deploy/self-contained.sh
-      - if: runner.os == 'Linux'
-        # An image without any of the libraries.
-        run: |
+      # An image without any of the libraries.
+      - run: |
           docker run --rm -v "$PWD:/src:ro" debian:bookworm-slim sh -ec '
             /src/dist/ord init /tmp/s --config /src/examples/scriptorium-personal --as user:me
             /src/dist/ord search rules'
       - uses: actions/upload-artifact@v4
         with:
-          name: ord-${{ matrix.os }}
+          name: ord-ubuntu-22.04
           path: dist/
   windows:
     runs-on: windows-latest
