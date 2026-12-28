@@ -156,9 +156,10 @@ untouched and reported. Headings are recognized in the `#` style only.
     person in a chat, and approves after their yes. **This is an exception to the ceiling for agents (INV-08):** it works with the
     sign-in of the person, so `ord` cannot tell whether there was a yes. A misled helper could approve, or do anything else that the
     person may do. So the skill is in no pack. You install it for one agent, which gets no other work and no other texts.
-  - *What it must not read:* `ord approve --cloud` leaves out a text that no model in the cloud may read (`model_policy`). The skill
-    tells the helper to use it, but nothing forces it to: with the sign-in of a person, `ord` does not know that a model asks. Texts are
-    `local_only` unless a setting says otherwise, so a helper in the cloud sees only what you opened to such models.
+  - *What it must not read:* `ord approve --cloud` leaves out what no model in the cloud may read (`model_policy`), in the list, for
+    one request, and when it approves. The skill tells the helper to use it, but nothing forces it to: with the sign-in of a person,
+    `ord` does not know that a model asks. Texts are `local_only` unless a setting says otherwise, so a helper in the cloud sees only
+    what you opened to such models.
   - *What stays of a decision:* who made it, when, the reason of a rejection, and the `--note` of an approval. `ord log <request>` shows
     it to whoever asked, and to whoever may bring the request back. A note is the helper's own account, not proof. Neither may contain secrets.
 - **Accepting shows the text first.** `ord promote … --attest-trust` without `--version` only shows it, and prints the command

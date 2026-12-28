@@ -89,11 +89,36 @@ fn read(at: &dyn Requests, what: &str) -> Result<RequestView, Fail> {
     Ok(v)
 }
 
+const GUARDED: &str = "It may not go to a model in the cloud, so most of it is left out. To read it yourself:";
+
+/// `ord` cannot know whether a person or a model reads this, so a helper says so. What is left
+/// names the request and its document, and nothing that anyone wrote.
+fn for_cloud(v: RequestView) -> RequestView {
+    if !v.local_only {
+        return v;
+    }
+    RequestView {
+        command: v.command.into_iter().take(2).collect(),
+        version_id: None,
+        about: vec![],
+        reason: String::new(),
+        risk_why: String::new(),
+        text: None,
+        replaces: None,
+        problem: None,
+        ..v
+    }
+}
+
 pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
     let a = Args::parse(raw, &["version", "config", "note"], &["cloud"])?;
     a.at_most(1)?;
+    let cloud = a.flag("cloud");
     let Some(what) = a.positional.first() else {
-        let all = at.all()?;
+        let mut all = at.all()?;
+        if cloud {
+            all = all.into_iter().map(for_cloud).collect();
+        }
         let line = |v: &RequestView| {
             let next = if v.problem.is_some() { "It cannot be approved. See why: " } else { "" };
             format!("{}\n    by {}, risk {}: {}\n    {next}ord approve {}\n", command_line(&v.command), v.by, v.risk, v.risk_why, v.uri)
@@ -102,20 +127,10 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
         return done(reveal(&t), all.to_json());
     };
     let Some(version) = a.get("version") else {
-        let mut v = read(at, what)?;
-        if v.local_only && a.flag("cloud") {
-            // `ord` cannot know whether a person or a model reads this, so a helper says so.
-            (v.version_id, v.text, v.replaces) = (None, None, None);
-            (v.about, v.reason) = (vec![], String::new());
-            let t = format!(
-                "{}\n\nAsked by  {}\nRisk      {}: {}\n\nIts text may not go to a model in the cloud, so it is not shown here.\nTo read it yourself:\n  ord approve {}\n",
-                command_line(&v.command),
-                v.by,
-                v.risk,
-                v.risk_why,
-                v.uri
-            );
-            return done(reveal(&t), v.to_json());
+        let v = read(at, what)?;
+        if v.local_only && cloud {
+            let t = format!("{}\n\nAsked by  {}\n\n{}\n  ord approve {}\n", command_line(&v.command[..2.min(v.command.len())]), v.by, GUARDED, v.uri);
+            return done(reveal(&t), for_cloud(v).to_json());
         }
         let mut t = describe(&v);
         match &v.problem {
@@ -139,6 +154,9 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
             "It, a document or who can read one has changed since.",
             format!("Read it again: ord approve {}", v.uri),
         ));
+    }
+    if v.local_only && cloud {
+        return Err(problem("GuardedText", "Nothing was approved.", GUARDED, format!("The person reads and approves it: ord approve {}", v.uri)));
     }
     if let Some(p) = v.problem {
         return Err(p.boxed());

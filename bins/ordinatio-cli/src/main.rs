@@ -68,7 +68,7 @@ Asking and approving
   ord request \"<why>\" -- promote <proposal> ...  Ask a person to accept a proposal
   ord request \"<why>\" [--domain <domain>] -- action <name> [<argument>...]
   ord approve [<request>]                     What waits for you, or one request with its text
-              [--cloud]                       Leave out a text that no model in the cloud may read
+              [--cloud]                       Leave out what no model in the cloud may read
   ord approve <request> --version <id>        Run exactly that, once, with your rights
               [--note \"<how you decided>\"]      Kept with the decision
   ord action [<name> [<argument>...]]         Start a process that scriptorium.toml names
@@ -840,7 +840,13 @@ fn log(raw: &[String], g: &Global) -> Out {
 fn log_output(h: &History) -> Out {
     let mut t = format!("{}\n{}\n\n", h.path, h.uri);
     if let Some(d) = &h.decided {
-        t.push_str(&format!("{}  {} by {}{}\n\n", d.at, d.decision, d.by, d.reason.iter().map(|r| format!(": {r}")).collect::<String>()));
+        t.push_str(&format!(
+            "{}  {} by {}{}\n\n",
+            d.at,
+            d.decision,
+            d.by,
+            d.reason.iter().map(|r| format!(": {}", r.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<String>()
+        ));
     }
     for v in &h.versions {
         let who = v.act_as_id.as_ref().map_or_else(|| v.author_id.clone(), |p| format!("{} for {p}", v.author_id));

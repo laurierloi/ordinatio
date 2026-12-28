@@ -226,19 +226,27 @@ fn a_decision_holds_no_secret_and_shows_no_guarded_text() {
     l.no(&["promote", &r, "--reject", &key], "secret");
     assert!(!l.read("sync/.ordinatio/journal/pc.jsonl").contains(&key) && !l.exists("sync/files/work/notes/n.md"));
     // A refused note decides nothing. Invisible characters become visible.
-    l.ok(&["promote", &r, "--reject", "Say\u{202e} it shorter"]);
+    l.ok(&["promote", &r, "--reject", "Say\u{202e} it\nshorter"]);
     let log = l.ok(&["log", &r, "--as", "agent:helper"]);
     assert!(log.contains("rejected by user:me: Say<U+202E> it shorter"), "{log}");
 
     l.write("sync/files/work/inbox/proposals/s.md", "---\nmodel_policy: local_only\n---\nGuarded words.\n");
     l.ok(&["sync"]);
-    let t = l.ok(&["request", "Because of guarded things", "--", "promote", "work/inbox/proposals/s.md", "--to", "canonical", "--path", "notes/s.md"]);
+    let t = l.ok(&["request", "Because of guarded things", "--", "promote", "work/inbox/proposals/s.md", "--to", "canonical", "--path", "notes/guarded.md"]);
     let r = t.split("ord approve ").nth(1).unwrap().trim().to_owned();
-    for more in [&["--cloud"][..], &["--cloud", "--json"]] {
-        let t = l.ok(&[&["approve", &r[..]], more].concat());
+    // The list, one request, and one that cannot be approved.
+    let check = |args: &[&str]| {
+        let t = l.ok(&[&["approve", "--cloud"], args].concat());
         assert!(!t.to_lowercase().contains("guarded") && !t.contains("To run exactly this"), "{t}");
-    }
-    assert!(l.ok(&["approve", &r]).contains("Guarded words."));
+    };
+    [&["--json"][..], &[], &[&r], &[&r, "--json"]].iter().for_each(|a| check(a));
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("Guarded words."), "{t}");
+    l.no(&["approve", &r, "--cloud", "--version", &version], "Nothing was approved");
+    l.write("sync/files/work/notes/guarded.md", "x\n");
+    l.ok(&["sync"]);
+    assert!(l.ok(&["approve", &r]).contains("cannot be approved"));
+    [&["--json"][..], &[], &[&r], &[&r, "--json"]].iter().for_each(|a| check(a));
     // What was opened to such models is there.
     let file = "cfg/domains/work.yaml";
     l.write(file, &l.read(file).replace("local_only", "approved_cloud"));

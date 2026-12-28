@@ -459,11 +459,16 @@ impl<B: Backend> Engine<B> {
             local_only: false,
             problem: None,
         };
-        v.local_only = d.model_policy != ModelPolicy::ApprovedCloud;
+        // Also when the document behind it is gone, because then nobody knows.
+        let guarded = |d: &Document| d.model_policy != ModelPolicy::ApprovedCloud;
+        v.local_only = guarded(d)
+            || match &plan {
+                Some(p) => std::iter::once(&p.proposal).chain(&p.into).any(guarded),
+                None => action.is_none(),
+            };
         // Whoever asks knows what they asked for, and hears nothing more about it here.
         if let Some(p) = plan.as_ref().filter(|_| full && ctx.kind == PrincipalKind::Human) {
             for d in std::iter::once(&p.proposal).chain(&p.into) {
-                v.local_only |= d.model_policy != ModelPolicy::ApprovedCloud;
                 v.about.push(format!("{} (read by {})", reveal(&views::full_path(d)), self.readers(ctx, d).map_err(store_error)?));
             }
             match &p.into {
