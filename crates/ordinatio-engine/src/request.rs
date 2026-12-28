@@ -19,7 +19,7 @@ json_struct! {
     /// A request, as a person needs to see it.
     pub struct RequestView {
         pub uri: Uri,
-        /// Names this request and everything that is shown here. A list has none.
+        /// `seal()` of everything that is shown here. A list has none.
         pub version_id: Option<String>,
         /// `<domain>/<path>`
         pub path: String,
@@ -28,6 +28,8 @@ json_struct! {
         pub command: Vec<String>,
         /// The file that an action starts, with its hash.
         pub program: Option<String>,
+        /// Variables of the person's environment that the program gets.
+        pub env: Vec<String>,
         /// `low` or `high`.
         pub risk: String,
         pub risk_why: String,
@@ -42,6 +44,25 @@ json_struct! {
         pub replaces: Option<String>,
         /// Why it cannot be approved, for example because the document has changed.
         pub problem: Option<ErrorPayload>,
+    }
+}
+
+impl RequestView {
+    /// A name for this request and everything in this view. Whoever shows it and whoever runs
+    /// it work it out for themselves, so that a server cannot show one thing and send another.
+    pub fn seal(&self) -> String {
+        let bare = Self { version_id: None, ..self.clone() };
+        sha256::sha256_hex(bare.to_json().to_string().as_bytes())
+    }
+
+    /// Whether it asks for nothing but what can be asked for. For whoever got it from elsewhere.
+    pub fn is_sound(&self) -> bool {
+        let words = match &self.command[..] {
+            [a, _, ..] if a == "action" => self.program.is_some(),
+            [p, uri, rest @ ..] if p == "promote" => Uri::parse(uri).is_some() && self.program.is_none() && options(rest).is_ok(),
+            _ => false,
+        };
+        words && plain_words(&self.command).is_ok()
     }
 }
 
@@ -83,6 +104,23 @@ fn options(args: &[String]) -> CpResult<BTreeMap<&str, &str>> {
         }
     }
     Ok(out)
+}
+
+/// Refuses words that a person would read wrongly, or that say who acts.
+fn plain_words(args: &[String]) -> CpResult<()> {
+    if args.len() > 64 || args.iter().map(String::len).sum::<usize>() > 8000 {
+        return Err(refused("The command is too long to be read."));
+    }
+    if args.iter().any(|a| a.contains(['\n', '\r', '\t']) || find_hidden(a).iter().any(|h| h.kind == HiddenKind::Invisible)) {
+        return Err(refused("The command has characters that nobody can see."));
+    }
+    if let Some(a) = args.iter().find(|a| ["--", "--as", "--ctx", "--json"].contains(&a.split('=').next().unwrap_or(""))) {
+        return Err(refused(format!("`{a}` cannot be part of it.")));
+    }
+    match args.get(1) {
+        Some(a) if a.starts_with('-') => Err(refused(format!("What it is about must come right after `{}`.", args[0]))),
+        _ => Ok(()),
+    }
 }
 
 /// The documents that a command names, as they are written there.
@@ -131,19 +169,7 @@ impl<B: Backend> Engine<B> {
         if !REQUESTABLE.contains(&cmd.as_str()) {
             return Err(refused(format!("Only these commands can be asked for: {}.", REQUESTABLE.join(", "))));
         }
-        if args.len() > 64 || args.iter().map(String::len).sum::<usize>() > 8000 {
-            return Err(refused("The command is too long to be read."));
-        }
-        if args.iter().any(|a| a.contains(['\n', '\r', '\t']) || find_hidden(a).iter().any(|h| h.kind == HiddenKind::Invisible)) {
-            return Err(refused("The command has characters that nobody can see."));
-        }
-        // Who acts, and where, is for the person to say.
-        if let Some(a) = args.iter().find(|a| ["--", "--as", "--ctx", "--json"].contains(&a.split('=').next().unwrap_or(""))) {
-            return Err(refused(format!("`{a}` cannot be part of it.")));
-        }
-        if target.starts_with('-') {
-            return Err(refused(format!("What it is about must come right after `{cmd}`.")));
-        }
+        plain_words(args)?;
         if cmd == "action" {
             if !self.cfg.actions.contains_key(target) {
                 let all: Vec<_> = self.cfg.actions.keys().cloned().collect();
@@ -197,9 +223,11 @@ impl<B: Backend> Engine<B> {
             }
             (None, path, tier, doc_type)
         };
-        // Whoever approves this answers for the text, so the command says so.
+        // Whoever approves this answers for the text, so the command says so. Where nobody has to,
+        // it does not, whatever the agent wrote.
         let steers = self.cfg.needs_attestation(&nfc::nfc_lower(&path));
-        let attest = o.contains_key(ATTEST) || (steers && p.source_trust != SourceTrust::HumanAuthored);
+        let trust = SourceTrust::combine(std::iter::once(&p).chain(&into).map(|d| d.source_trust));
+        let attest = steers && trust != SourceTrust::HumanAuthored;
         if attest {
             exact.push(ATTEST.into());
         }
@@ -221,7 +249,14 @@ impl<B: Backend> Engine<B> {
             return Ok((self.accepted_text(&p.proposal, d, p.attest)?, Some(old)));
         }
         let trust = if p.attest { SourceTrust::HumanAuthored } else { p.proposal.source_trust };
-        let fields = [("type", Some(p.doc_type.clone())), ("tier", Some(p.tier.to_string())), ("source_trust", Some(trust.to_string()))];
+        // What `promote` writes, too.
+        let fields = [
+            ("uri", p.proposal.uri.relocated(&p.proposal.domain, &p.doc_type).map(|u| u.to_string())),
+            ("type", Some(p.doc_type.clone())),
+            ("tier", Some(p.tier.to_string())),
+            ("source_trust", Some(trust.to_string())),
+            ("ttl", None),
+        ];
         let new = set_fields(&new, &fields).map_err(|e| ControlPlaneError::unprocessable(e.payload(&p.proposal.path)))?;
         Ok((new, None))
     }
@@ -389,14 +424,20 @@ impl<B: Backend> Engine<B> {
             Err(e) => (None, Some(*e.error)),
         };
         let (risk, risk_why) = self.risk(if problem.is_none() { &command } else { &[] }, plan.as_ref());
-        // The first version says who asked. A later one could have been saved by someone else.
-        let by = self.store.versions(ctx, &d.uri).map_err(store_error)?.into_iter().find(|v| v.version_id == d.current_version_id);
+        // The first version says who asked, and the last one who wrote what is there now.
+        let all = self.store.versions(ctx, &d.uri).map_err(store_error)?;
+        let by = match (all.first(), all.iter().find(|v| v.version_id == d.current_version_id)) {
+            (Some(a), Some(b)) if a.author_id != b.author_id => format!("{}, and changed by {}", a.author_id, b.author_id),
+            (Some(a), _) => a.author_id.clone(),
+            _ => d.owner_id.clone(),
+        };
         let action = self.cfg.actions.get(command.get(1).map_or("", String::as_str)).filter(|_| problem.is_none() && command[0] == "action");
         let mut v = RequestView {
             uri: d.uri.clone(),
             version_id: None,
             path: views::full_path(d),
-            by: by.map_or_else(|| d.owner_id.clone(), |v| v.author_id),
+            by,
+            env: action.map(|a| a.env.clone()).unwrap_or_default(),
             program: action.map(|a| format!("{} sha256:{}", a.run.file, a.run.sha256)),
             risk: risk.to_string(),
             risk_why,
@@ -412,11 +453,12 @@ impl<B: Backend> Engine<B> {
             for d in std::iter::once(&p.proposal).chain(&p.into) {
                 v.about.push(format!("{} (read by {})", reveal(&views::full_path(d)), self.readers(ctx, d).map_err(store_error)?));
             }
-            if let Some(d) = &p.into
-                && let Some(last) = command.last_mut()
-            {
+            match &p.into {
                 // Replaces exactly the text that is shown here.
-                *last = format!("{last}.{}", d.current_version_id);
+                Some(d) => command.last_mut().into_iter().for_each(|v| *v = format!("{v}.{}", d.current_version_id)),
+                // The default folder can change, and others may follow what is in it.
+                None if !command.iter().any(|a| a == "--path") => command.extend(["--path".into(), p.path.clone()]),
+                None => {}
             }
             let show = |b: &[u8]| reveal(&String::from_utf8_lossy(b));
             match self.outcome(ctx, p) {
@@ -431,8 +473,7 @@ impl<B: Backend> Engine<B> {
         v.command = command.iter().map(|a| reveal(a).replace('\n', "<U+000A>").replace('\t', "<U+0009>")).collect();
         v.problem = problem;
         if full {
-            let shown = sha256::sha256_hex(v.to_json().to_string().as_bytes());
-            v.version_id = Some(format!("{}.{}", d.current_version_id, &shown[..32]));
+            v.version_id = Some(v.seal());
         }
         Ok(v)
     }

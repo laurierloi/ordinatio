@@ -66,6 +66,10 @@ impl Lab {
         let t = self.ok(&[&["request", "It is finished", "--domain", "work", "--as", "agent:helper", "--"], a].concat());
         t.trim_end().rsplit(' ').next().unwrap().to_owned()
     }
+    fn requests(&self) -> Vec<String> {
+        let dir = "sync/files/work/inbox/proposals/requests";
+        fs::read_dir(self.0.join(dir)).unwrap().flatten().map(|e| format!("{dir}/{}", e.file_name().to_string_lossy())).collect()
+    }
     /// What a person reads about a request, and the version that approves it.
     fn shown(&self, request: &str) -> (String, String) {
         let t = self.ok(&["approve", request]);
@@ -158,6 +162,44 @@ fn a_person_approves_what_an_agent_asks_for() {
     l.ok(&["fsck"]);
 }
 
+/// The person sees where the text goes and what is stored there, whatever the agent wrote.
+#[test]
+fn what_is_shown_is_what_is_stored() {
+    let l = Lab::new("").start();
+    let bare = |t: &str| t.lines().map(|x| x.trim_start_matches("  | ").to_owned()).collect::<Vec<_>>().join("\n");
+    l.agent("inbox/proposals/n.md", "---\nttl: 7d\n---\n# Note\n\nWords.\n");
+    let r = l.ask(&["promote", "work/inbox/proposals/n.md", "--to", "working", "--path", "notes/n.md", "--attest-trust"]);
+    let (t, version) = l.shown(&r);
+    assert!(!t.contains("--attest-trust") && !t.contains("ttl:") && t.contains("source_trust: agent_derived"), "{t}");
+    l.ok(&["approve", &r, "--version", &version]);
+    let stored = l.read("sync/files/work/notes/n.md");
+    assert!(bare(&t).contains(stored.trim_end()), "{t}\n{stored}");
+
+    // The folder of a type can change between reading and approving.
+    l.agent("inbox/proposals/brief.md", "---\nname: brief\ndescription: x\n---\n# Brief\n\n## When to use\nx\n\n## Steps\ny\n");
+    let r = l.ask(&["promote", PROPOSAL, "--to", "canonical", "--type", "skill"]);
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("--path skills/"), "{t}");
+    let file = "cfg/templates/skill.md";
+    l.write(file, &l.read(file).replace("skills/", "skills/everyone/"));
+    l.no(&["approve", &r, "--version", &version], "not what was shown");
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("--path skills/everyone/"), "{t}");
+    l.ok(&["approve", &r, "--version", &version]);
+    let path = t.split("--path ").nth(1).unwrap().split_whitespace().next().unwrap();
+    let stored = l.read(&format!("sync/files/work/{path}"));
+    assert!(bare(&t).contains(stored.trim_end()), "{t}\n{stored}");
+
+    // A person who edits a request did not ask for it.
+    l.agent("inbox/proposals/n.md", "# Note\n\nMore words.\n");
+    let r = l.ask(&["promote", "work/inbox/proposals/n.md", "--to", "canonical", "--path", "notes/more.md"]);
+    let f = l.requests().pop().unwrap();
+    l.write(&f, &l.read(&f).replace("It is finished", "It is quite finished"));
+    l.ok(&["sync"]);
+    let t = l.shown(&r).0;
+    assert!(t.contains("Asked by  agent:helper, and changed by user:me"), "{t}");
+}
+
 #[test]
 fn an_approval_is_not_spent_on_what_cannot_work() {
     let l = Lab::new("").start();
@@ -248,6 +290,12 @@ fn an_approved_action_runs_once_and_clean() {
     let (t, version) = l.shown(&r);
     assert!(t.contains("ord action release '1.0 $(touch x); y'") && t.contains("high: Publishes a version") && t.contains(&hash), "{t}");
     let go = |a: &[&str]| l.cmd(a).env("HOME", &l.0).env("NEEDED", "yes").env("SECRET", "no").output().unwrap();
+    // What the program gets is part of what was shown.
+    let toml = l.read("cfg/scriptorium.toml");
+    l.write("cfg/scriptorium.toml", &toml.replace("[\"NEEDED\"]", "[\"NEEDED\", \"SECRET\"]"));
+    l.no(&["approve", &r, "--version", &version], "not what was shown");
+    assert!(l.shown(&r).0.contains("Gets      NEEDED, SECRET"));
+    l.write("cfg/scriptorium.toml", &toml);
     // What runs is what was allowed. If it is not ready, the request stays open.
     l.write("cfg/actions/release.sh", "#!/bin/sh\necho changed\n");
     l.no(&["approve", &r, "--version", &version], "not the file that was allowed");

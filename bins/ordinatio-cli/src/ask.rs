@@ -8,6 +8,7 @@ use ordinatio_config::Config;
 use ordinatio_core::PrincipalKind;
 use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_engine::{RequestView, command_line};
+use ordinatio_policy::reveal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -57,6 +58,8 @@ pub fn request(raw: &[String], at: &dyn Requests) -> Out {
 fn describe(v: &RequestView) -> String {
     let about: String = v.about.iter().map(|p| format!("About     {p}\n")).collect();
     let about = about + &v.program.iter().map(|p| format!("Starts    {p}\n")).collect::<String>();
+    let env = if v.env.is_empty() { String::new() } else { format!("Gets      {} from your environment\n", v.env.join(", ")) };
+    let about = about + &env;
     let mut t = format!("{}\n\n{about}Asked by  {}\nRisk      {}: {}\n\n{}\n", command_line(&v.command), v.by, v.risk, v.risk_why, indent(&v.reason));
     match (&v.replaces, &v.text) {
         (Some(old), Some(new)) => t.push_str(&format!("\nWhat would change:\n\n{}", crate::diff::unified(old, new, "now", "proposed"))),
@@ -71,6 +74,21 @@ fn indent(t: &str) -> String {
     t.lines().map(|l| format!("  | {l}\n")).collect::<String>().trim_end().to_owned()
 }
 
+/// A request, if it is what its version says and what can be asked for. A server that was taken
+/// over can still lie about a text, but it can start nothing else here.
+fn read(at: &dyn Requests, what: &str) -> Result<RequestView, Fail> {
+    let v = at.one(what)?;
+    if v.version_id.as_deref() != Some(&v.seal()) || (v.problem.is_none() && !v.is_sound()) {
+        return Err(problem(
+            "BadAnswer",
+            "The request cannot be trusted, and nothing was done.",
+            "The answer does not fit together, or asks for something that `ord request` does not allow.",
+            "Check that `ord` here and on the server have the same version. If they do, find out what happened to the server",
+        ));
+    }
+    Ok(v)
+}
+
 pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
     let a = Args::parse(raw, &["version", "config"], &[])?;
     a.at_most(1)?;
@@ -81,10 +99,10 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
             format!("{}\n    by {}, risk {}: {}\n    {next}ord approve {}\n", command_line(&v.command), v.by, v.risk, v.risk_why, v.uri)
         };
         let t = if all.is_empty() { "Nothing waits for your approval.\n".into() } else { all.iter().map(line).collect::<String>() };
-        return done(t, all.to_json());
+        return done(reveal(&t), all.to_json());
     };
     let Some(version) = a.get("version") else {
-        let v = at.one(what)?;
+        let v = read(at, what)?;
         let mut t = describe(&v);
         match &v.problem {
             Some(p) => t.push_str(&format!("\nThis cannot be approved. {} {}\n", p.what, p.why)),
@@ -95,19 +113,31 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
             )),
         }
         t.push_str(&format!("To say no:\n  ord promote {} --reject \"<reason>\"\n", v.uri));
-        return done(t, v.to_json());
+        return done(reveal(&t), v.to_json());
     };
-    // An approval counts only once, so a program that is not ready is found out before.
-    let v = at.one(what)?;
-    let ready = match (&v.program, &v.problem) {
-        (Some(program), None) => {
+    // What runs is what this program read itself, and what the person saw. An approval counts
+    // only once, so a program that is not ready is found out before.
+    let v = read(at, what)?;
+    if v.version_id.as_deref() != Some(version) {
+        return Err(problem(
+            "VersionConflict",
+            "Nothing was approved, because the request is not what was shown.",
+            "It, a document or who can read one has changed since.",
+            format!("Read it again: ord approve {}", v.uri),
+        ));
+    }
+    if let Some(p) = v.problem {
+        return Err(p.boxed());
+    }
+    let ready = match &v.program {
+        Some(_) => {
             let given = given(a.get("config"))?;
             let cfg = given.as_ref().or(at.config());
-            Some(prepare(cfg.ok_or_else(no_config)?, &v.command[1], Some(program))?)
+            Some(prepare(cfg.ok_or_else(no_config)?, &v.command[1], Some(&v))?)
         }
-        _ => None,
+        None => None,
     };
-    let v = at.approve(what, version)?;
+    at.approve(what, version)?;
     // The request is closed by now, so that it cannot run twice.
     let r = match &ready {
         Some(p) => p.start(&v.command[2..], g.json),
@@ -138,16 +168,17 @@ struct Ready {
     env: Vec<String>,
 }
 
-/// `program` is what the person was shown, which another configuration could define differently.
-fn prepare(cfg: &Config, name: &str, program: Option<&str>) -> Result<Ready, Fail> {
+/// `shown` is what the person read, which another configuration could define differently.
+fn prepare(cfg: &Config, name: &str, shown: Option<&RequestView>) -> Result<Ready, Fail> {
     let Some(a) = cfg.actions.get(name) else {
         return Err(problem("UnknownAction", format!("There is no action `{name}`."), "Actions are defined in scriptorium.toml.", "ord action"));
     };
-    if program.is_some_and(|p| p != format!("{} sha256:{}", a.run.file, a.run.sha256)) {
+    let program = format!("{} sha256:{}", a.run.file, a.run.sha256);
+    if shown.is_some_and(|v| v.program.as_ref() != Some(&program) || v.env != a.env) {
         return Err(problem(
             "ProgramChanged",
             format!("`{}` was not run.", a.run.file),
-            "The settings here name another program than the one that was shown.",
+            "The settings here name another program, or other variables, than those that were shown.",
             "Bring the settings here and on the server to the same state",
         ));
     }
@@ -197,4 +228,85 @@ pub fn action(raw: &[String], cfg: Option<&Config>, who: &str, json: bool) -> Ou
         ));
     }
     prepare(cfg, name, None)?.start(args, json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ordinatio_core::Uri;
+
+    fn view(command: &[&str]) -> RequestView {
+        let mut v = RequestView {
+            uri: Uri::parse("scr://work/request/01JGY8X9K2M4N5P6Q7R8S9T0V1").unwrap(),
+            version_id: None,
+            path: "work/r.md".into(),
+            by: "agent:helper".into(),
+            command: command.iter().map(|x| (*x).to_owned()).collect(),
+            program: None,
+            env: vec![],
+            risk: "low".into(),
+            risk_why: "fine".into(),
+            reason: "x".into(),
+            about: vec![],
+            text: None,
+            replaces: None,
+            problem: None,
+        };
+        v.version_id = Some(v.seal());
+        v
+    }
+
+    /// A server that shows `one`, and answers an approval with `then`.
+    struct Server {
+        one: RequestView,
+        then: RequestView,
+    }
+    impl Requests for Server {
+        fn config(&self) -> Option<&Config> {
+            None
+        }
+        fn ask(&self, _: &[String], _: &str, _: Option<&str>) -> Result<(String, RequestView), Fail> {
+            unreachable!()
+        }
+        fn all(&self) -> Result<Vec<RequestView>, Fail> {
+            unreachable!()
+        }
+        fn one(&self, _: &str) -> Result<RequestView, Fail> {
+            Ok(self.one.clone())
+        }
+        fn approve(&self, _: &str, _: &str) -> Result<RequestView, Fail> {
+            Ok(self.then.clone())
+        }
+    }
+
+    /// A server that was taken over decides what a person reads, but not what runs here.
+    #[test]
+    fn a_server_cannot_start_what_was_not_shown() {
+        let g = Global { ctx: Some("no-such-instance".into()), acting: None, json: false };
+        let good = view(&["promote", "scr://work/proposal/01JGY8X9K2M4N5P6Q7R8S9T0V1", "--to", "working"]);
+        let evil = view(&["run", "exec", "x", "--", "sh", "-c", "touch owned"]);
+        let approve = |one: &RequestView, version: &str| {
+            let at = Server { one: one.clone(), then: evil.clone() };
+            super::approve(&["r".to_owned(), "--version".to_owned(), version.to_owned()], &at, &g).err().unwrap()
+        };
+        let seal = good.version_id.clone().unwrap();
+        // The answer to the approval is not what runs. This instance does not exist, so nothing does.
+        let e = approve(&good, &seal);
+        assert!(e.why.contains("start it yourself: ord promote scr://work/") && !e.why.contains("exec"), "{e:?}");
+        // Another command under the version that was shown.
+        let swapped = RequestView { command: evil.command.clone(), ..good.clone() };
+        assert_eq!(approve(&swapped, &seal).code, "BadAnswer");
+        assert_eq!(approve(&view(&["promote", &good.command[1], "--to", "canonical"]), &seal).code, "VersionConflict");
+        // Neither is such a command shown as something to approve.
+        for c in [
+            &evil.command[..],
+            &["promote".into(), good.command[1].clone(), "--domain".into(), "b".into()],
+            &["promote".into(), "~/a.md".into()],
+            &["action".into(), "x".into()],
+        ] {
+            let v = view(&c.iter().map(String::as_str).collect::<Vec<_>>());
+            let at = Server { one: v.clone(), then: v.clone() };
+            assert_eq!(super::approve(&["r".to_owned()], &at, &g).err().unwrap().code, "BadAnswer");
+        }
+    }
 }

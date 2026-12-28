@@ -70,7 +70,7 @@ What an agent may not do itself, such as putting a rule in force, it can ask for
     ord request "Everyone needs this" -- promote <proposal> --to canonical --type rule --path rules/naming.md
     ord approve                                     # for you: what waits
     ord approve <request>                           # the exact command, the risk, the reason and the text
-    ord approve <request> --version <id>            # runs exactly that, once
+    ord approve <request> --version <id>            # runs exactly that, and closes the request
     ord promote <request> --reject "<reason>"
 
 The same works for any program of yours, such as a release: name it under `[[actions]]` in
@@ -83,7 +83,8 @@ The same works for any program of yours, such as a release: name it under `[[act
     env = ["GH_TOKEN"]                              # all that it gets of your variables
     risk = "high"
 
-Those are the two things that an agent can ask for so far. Sharing, restoring and deleting for good are still yours to start.
+If you share a folder between computers without a server, let it finish syncing before you approve: until then, another
+computer does not know that a request is closed. Those are the two things that an agent can ask for so far. Sharing, restoring and deleting for good are still yours to start.
 
 To give an agent texts that you do not trust, put it in a container. It then has its folder, and
 reaches only the hosts that you name:
