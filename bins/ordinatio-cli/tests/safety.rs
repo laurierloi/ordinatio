@@ -176,6 +176,10 @@ fn nothing_is_lost_under_a_dot_name() {
     assert!(t.contains("code/.git") && t.contains("was kept") && l.exists("e4/code/.git/HEAD"), "{t}");
     // Nor any other file that is never stored.
     for (n, make, name) in [("e5", "echo x > draft~", "draft~"), ("e6", "ln -s n.md link.md", "link.md"), ("e7", "echo x > data.part", "data.part")] {
+        // There, `ln -s` makes an ordinary copy.
+        if cfg!(windows) && n == "e6" {
+            continue;
+        }
         let t = run(n, make);
         assert!(t.contains(name) && t.contains("was kept"), "{t}");
     }
