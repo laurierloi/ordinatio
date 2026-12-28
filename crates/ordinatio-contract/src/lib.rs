@@ -199,6 +199,7 @@ pub fn store_contract(make: &dyn Fn() -> Box<dyn MetadataStore>) {
         ("search", search),
         ("search with some of the words", search_any),
         ("search with common words", search_any_common),
+        ("order of common words", search_any_order),
         ("questions", questions),
         ("openings", openings),
         ("expiry", expiry),
@@ -450,6 +451,32 @@ fn search_any_common(s: &dyn MetadataStore) {
     assert!(all.len() == 5 && all[0] == "d.md", "{all:?}");
     assert_eq!((find(None, 1), find(None, 3).len()), (vec!["d.md".to_owned()], 3));
     assert_eq!(find(Some("ops"), 10), ["c.md"]);
+}
+
+/// With only common words to go by, the documents that have the most of them come first. And
+/// they decide between documents that have the same rare word.
+fn search_any_order(s: &dyn MetadataStore) {
+    let common = ["server", "folder", "agent"];
+    let mut whole = Vec::new();
+    for n in 0..90_usize {
+        // Each word is in about 60 of 100 documents, one to four times.
+        let times: Vec<usize> = (1..4).map(|w| if (n * (2 * w + 5) + w * 3) % 10 < 6 { 1 + (n * w) % 4 } else { 0 }).collect();
+        let mut text: Vec<&str> = common.iter().zip(&times).flat_map(|(w, t)| vec![*w; *t]).collect();
+        text.resize(12, "x");
+        let all = times.iter().all(|t| *t > 0);
+        // Ten documents have the rare word, some of them with all the common ones.
+        if n % 9 == 0 {
+            text.push("walrus");
+        }
+        whole.push(all);
+        item("acme", &format!("{n}.md"), "user:jf", Visibility::Shared).text(&text.join(" ")).save(s).unwrap();
+    }
+    let number = |p: &String| p.trim_end_matches(".md").parse::<usize>().unwrap();
+    let best = any(s, "user:jf", "server folder agent mistyped", 10);
+    assert!(best.len() == 10 && best.iter().all(|p| whole[number(p)]), "{best:?}");
+    let rare = any(s, "user:jf", "server folder agent walrus", 10);
+    assert!(rare.iter().all(|p| number(p) % 9 == 0), "the rare word decides first: {rare:?}");
+    assert!(whole[number(&rare[0])], "then the common ones: {rare:?}");
 }
 
 /// Plain questions about the documentation of this repository, with the heading of the
