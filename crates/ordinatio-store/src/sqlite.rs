@@ -426,10 +426,10 @@ fn event_from(r: &[Value]) -> Res<(i64, DomainEvent)> {
     ))
 }
 
-/// Turns user text into a safe FTS5 query: every word must occur, the last as a prefix.
-fn fts_query(text: &str) -> Option<String> {
-    let words: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(32).map(|w| format!("\"{w}\"")).collect();
-    (!words.is_empty()).then(|| format!("{}*", words.join(" ")))
+/// A safe FTS5 query: every word must occur, or any of them.
+fn fts_query(q: &SearchQuery) -> Option<String> {
+    let words: Vec<String> = q.words().into_iter().map(|w| format!("\"{w}\"")).collect();
+    (!words.is_empty()).then(|| format!("{}*", words.join(if q.any_word { " OR " } else { " " })))
 }
 
 impl SqliteStore {
@@ -1122,7 +1122,7 @@ impl MetadataStore for SqliteStore {
     }
 
     fn search(&self, ctx: &CallerContext, q: &SearchQuery, now: Timestamp) -> Res<Vec<StoredHit>> {
-        let Some(m) = fts_query(&q.text) else {
+        let Some(m) = fts_query(q) else {
             return Ok(Vec::new());
         };
         let mut c = self.lock();
@@ -1141,6 +1141,21 @@ impl MetadataStore for SqliteStore {
             };
             if q.matches(&d) && readable(&mut c, ctx, &d, now)? {
                 out.push(StoredHit { doc: d, title: r[1].text().unwrap_or("").to_owned(), snippet: r[2].text().unwrap_or("").to_owned() });
+            }
+        }
+        Ok(out)
+    }
+
+    fn openings(&self, ctx: &CallerContext, uris: &BTreeSet<String>, now: Timestamp) -> Res<BTreeMap<String, Opening>> {
+        let mut c = self.lock();
+        let mut out = BTreeMap::new();
+        for r in c.query("SELECT uri, title, substr(body_text, 1, ?) FROM documents_fts", &[OPENING.into()])? {
+            let text = |i: usize| r[i].text().unwrap_or("").to_owned();
+            if uris.contains(&text(0))
+                && let Some(d) = load(&mut c, &text(0))?
+                && readable(&mut c, ctx, &d, now)?
+            {
+                out.insert(text(0), Opening { title: text(1), text: text(2) });
             }
         }
         Ok(out)
@@ -1168,10 +1183,11 @@ impl MetadataStore for SqliteStore {
     }
 
     fn versions(&self, _: &CallerContext, uri: &Uri) -> Res<Vec<DocumentVersion>> {
-        self.lock()
+        let mut all: Vec<DocumentVersion> = self
+            .lock()
             .query(
                 "SELECT version_id, uri, parent_version_id, blob_sha256, author_id, act_as_id, act_chain_json, \
-                 delegation_depth, created_at FROM document_versions WHERE uri = ? ORDER BY created_at, version_id",
+                 delegation_depth, created_at FROM document_versions WHERE uri = ?",
                 &[s(uri)],
             )?
             .iter()
@@ -1192,7 +1208,10 @@ impl MetadataStore for SqliteStore {
                     created_at: c.parse(Timestamp::parse)?,
                 })
             })
-            .collect()
+            .collect::<Res<_>>()?;
+        // Not sorted by the database, since a time on a full second is written without its fraction.
+        all.sort_by(|a, b| (a.created_at, &a.version_id).cmp(&(b.created_at, &b.version_id)));
+        Ok(all)
     }
 
     fn commit_atomic(&self, _: &CallerContext, a: &AtomicCommit<'_>) -> Res<i64> {
@@ -1317,6 +1336,16 @@ impl SharedStore for SqliteStore {
     }
     fn documents(&self, _: &CallerContext) -> Res<Vec<Document>> {
         self.all_documents()
+    }
+    fn deleted(&self, _: &CallerContext, at: &Gone<'_>) -> Res<Vec<Document>> {
+        let (filter, p) = match at {
+            Gone::Id(id) => ("uri LIKE ?", vec![s(format!("%/{id}"))]),
+            Gone::Path { domain, path } => ("domain = ? AND path = ?", vec![s(domain), s(path)]),
+        };
+        let sql = format!("SELECT {DOC_COLS} FROM documents WHERE deleted_at IS NOT NULL AND {filter}");
+        let mut all: Vec<Document> = self.lock().query(&sql, &p)?.iter().map(|r| doc_from(r)).collect::<Res<_>>()?;
+        all.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at).then_with(|| a.uri.cmp(&b.uri)));
+        Ok(all)
     }
     fn share_state(&self, _: &CallerContext, uri: &Uri) -> Res<Vec<Share>> {
         self.all_shares(uri)

@@ -135,25 +135,11 @@ impl<B: Backend> Engine<B> {
         }
         let (new, old) = (self.stored(&p.blob_sha256)?, self.stored(&d.blob_sha256)?);
         // Content fields come from the proposal, identity fields from the document.
-        let head = |t: &str| t[..body_start(t)].trim_start_matches("---\n").trim_end_matches("---\n").to_owned();
-        let entries = |h: &str| parse_mapping(h).unwrap_or_default();
-        let mut fm = String::new();
-        let (oh, nh) = (head(&old), head(&new));
-        for (h, keep_identity) in [(&oh, true), (&nh, false)] {
-            let lines: Vec<&str> = h.lines().collect();
-            for e in entries(h) {
-                let identity = IDENTITY.contains(&e.key.as_str()) || e.key == "type";
-                let ours = matches!(e.key.as_str(), "derived_from" | "replaces");
-                if identity == keep_identity && !ours {
-                    fm.extend(lines[e.lines.clone()].iter().map(|l| format!("{l}\n")));
-                }
-            }
-        }
-        let text = format!("---\n{fm}---\n{}", &new[body_start(&new)..]);
+        let text = merge_text(&old, &new, |k| IDENTITY.contains(&k) || k == "type");
         // The text is now the proposal's, so the document is no more trusted than that.
         let trust = if attest { SourceTrust::HumanAuthored } else { SourceTrust::combine([d.source_trust, p.source_trust]) };
-        let text =
-            set_fields(text.as_bytes(), &[("source_trust", Some(trust.to_string()))]).map_err(|e| ControlPlaneError::unprocessable(e.payload(&d.path)))?;
+        let text = set_fields(text.as_bytes(), &[("derived_from", None), ("replaces", None), ("source_trust", Some(trust.to_string()))])
+            .map_err(|e| ControlPlaneError::unprocessable(e.payload(&d.path)))?;
         let shown = d.display_path.clone().unwrap_or_else(|| d.path.clone());
         let r = self.save(ctx, &d.domain, &shown, &text, Some(&d.current_version_id), SaveOptions::default())?;
         if attest && p.source_trust != SourceTrust::HumanAuthored {
@@ -460,6 +446,7 @@ impl<B: Backend> Engine<B> {
                         .then(|| item(d, format!("by {}, {}", d.owner_id, d.source_trust), format!("ord promote {} --to canonical", d.uri)))
                 }),
             ),
+            ("Rules, skills and accepted documents that changed this week", self.followed_changes(ctx)?),
             (
                 "Session notes that expire within 48 hours",
                 pick(&|d| {
@@ -488,6 +475,31 @@ impl<B: Backend> Engine<B> {
         ];
         Ok(Digest { sections: sections.into_iter().filter(|s| !s.1.is_empty()).map(|(t, items)| DigestSection { title: t.into(), items }).collect() })
     }
+}
+
+/// The body and frontmatter of `new`, except for the fields that `keep` names, which come
+/// from `old`. Order and comments stay those of `new`.
+pub(crate) fn merge_text(old: &str, new: &str, keep: impl Fn(&str) -> bool) -> String {
+    let head = |t: &str| t[..body_start(t)].trim_start_matches("---\n").trim_end_matches("---\n").to_owned();
+    let written = |lines: &[&str]| lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+    let (old, theirs) = (head(old), head(new));
+    let (lines, all) = (old.lines().collect::<Vec<_>>(), parse_mapping(&old).unwrap_or_default());
+    let mut kept: Vec<(String, String)> = all.into_iter().filter(|e| keep(&e.key)).map(|e| (e.key, written(&lines[e.lines]))).collect();
+    let lines: Vec<&str> = theirs.lines().collect();
+    let (mut fm, mut at) = (String::new(), 0);
+    for e in parse_mapping(&theirs).unwrap_or_default() {
+        // Comments between two fields belong to neither.
+        fm.push_str(&written(&lines[at.min(e.lines.start)..e.lines.start]));
+        at = e.lines.end;
+        if !keep(&e.key) {
+            fm.push_str(&written(&lines[e.lines]));
+        } else if let Some(i) = kept.iter().position(|f| f.0 == e.key) {
+            fm.push_str(&kept.remove(i).1);
+        }
+    }
+    fm.push_str(&written(&lines[at.min(lines.len())..]));
+    fm.extend(kept.into_iter().map(|f| f.1));
+    format!("---\n{fm}---\n{}", &new[body_start(new)..])
 }
 
 /// Fields that make up the content, for comparing two versions of a seed.

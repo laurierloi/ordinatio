@@ -10,6 +10,7 @@ mod backend;
 mod care;
 mod commit;
 pub mod graph;
+mod history;
 mod maintain;
 #[cfg(feature = "postgres")]
 mod migrate;
@@ -24,6 +25,7 @@ mod views;
 pub use backend::{Backend, Change, Local};
 pub use care::{Digest, DigestItem, DigestSection, MigrationReport, PackReport};
 pub use commit::{Checked, SaveOptions, Saved, body_start};
+pub use history::{History, HistoryEntry};
 pub use maintain::{Finding, Severity};
 #[cfg(feature = "postgres")]
 pub use migrate::Migrated;
@@ -194,6 +196,9 @@ fn is_inside(inner: &Path, outer: &Path) -> bool {
     full(inner).starts_with(full(outer))
 }
 
+/// Raised when [`Engine::derive`] makes something else of the same text.
+const DERIVE: u32 = 2;
+
 impl Engine {
     /// Opens an existing instance and finishes whatever an earlier run left undone.
     pub fn open(cfg: Config, root: &Path, data: &Path, machine: &str) -> StoreResult<Engine> {
@@ -248,7 +253,7 @@ impl Engine {
 
     fn derive_digest(&self) -> String {
         let c = &self.cfg;
-        sha256::sha256_hex(format!("{:?}{:?}{}", c.prefix_map, c.assets.passthrough_globs, env!("CARGO_PKG_VERSION")).as_bytes())
+        sha256::sha256_hex(format!("{:?}{:?}{}{DERIVE}", c.prefix_map, c.assets.passthrough_globs, env!("CARGO_PKG_VERSION")).as_bytes())
     }
 
     pub(crate) fn with_derive<T>(&self, f: impl FnOnce(&Derive<'_>) -> T) -> T {
@@ -333,7 +338,11 @@ impl<B: Backend> Engine<B> {
                 quads: h.document.quads,
                 link_targets: h.document.link_targets,
                 title: h.document.title,
-                fts_unconditional_text: Some(h.document.fts_unconditional_text),
+                // A description says best what a document is for, so it is found and comes first.
+                fts_unconditional_text: Some(match ordinatio_parser::peek(bytes, "description").and_then(|v| v.scalar()) {
+                    Some(d) if !d.trim().is_empty() => format!("{}\n{}", d.split_whitespace().collect::<Vec<_>>().join(" "), h.document.fts_unconditional_text),
+                    _ => h.document.fts_unconditional_text,
+                }),
                 tags: h.document.frontmatter.tags.join(" "),
             },
             Err(_) => Derived::default(),

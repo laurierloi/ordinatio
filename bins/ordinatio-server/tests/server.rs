@@ -341,6 +341,8 @@ fn a_slice_is_a_wall() {
         assert!(whole.get("/v1/documents", &[("what", x)]).is_ok());
         assert_eq!(status(a.get("/v1/documents", &[("what", x)])), 404, "{x}");
         assert_eq!(status(a.get("/v1/documents/versions", &[("what", x)])), 404, "{x}");
+        assert_eq!(status(a.get("/v1/documents/history", &[("what", x)])), 404, "{x}");
+        assert_eq!(status(a.post("/v1/documents/restore", &obj(vec![("what", s(x)), ("version", s("x"))]))), 404, "{x}");
         assert_eq!(status(a.post("/v1/documents/pin", &obj(vec![("what", s(x))]))), 404, "{x}");
     }
     let sha = |x: &str| text(whole.get("/v1/documents", &[("what", x)]).unwrap().get("document").unwrap(), "blob_sha256").to_owned();

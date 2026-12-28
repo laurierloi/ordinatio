@@ -5,6 +5,7 @@ use crate::traits::*;
 use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_core::*;
 use ordinatio_pg::{Connection, Param, PgError, Row, array};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 const MIGRATIONS: [&str; 8] = [
@@ -305,6 +306,14 @@ fn values(d: &Document, x: &Derived) -> Vec<Param> {
         t(&x.title),
         search,
     ]
+}
+
+/// The last word may be the beginning of a longer one.
+fn prefix_last(mut words: Vec<String>) -> Vec<String> {
+    if let Some(w) = words.last_mut() {
+        w.push_str(":*");
+    }
+    words
 }
 
 /// The search index, from the title and text in the last two parameters.
@@ -608,26 +617,53 @@ impl MetadataStore for PostgresStore {
     }
 
     fn search(&self, ctx: &CallerContext, q: &SearchQuery, now: Timestamp) -> Res<Vec<StoredHit>> {
-        let words: Vec<String> = q.text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(32).map(|w| format!("'{w}'")).collect();
+        let words: Vec<String> = q.words().into_iter().map(|w| format!("'{w}'")).collect();
         if words.is_empty() {
             return Ok(Vec::new());
         }
         self.with(ctx, now, |c| {
+            // Every word must occur. Or each word counts the more the fewer documents have it,
+            // as in SQLite. One in more than half of them says next to nothing, so only its best
+            // hits are looked at: they fill the list when the telling words find too few.
+            let (terms, best, query) = if q.any_word {
+                let best = "(WITH total AS MATERIALIZED (SELECT count(*) AS n FROM documents WHERE deleted_at IS NULL),
+                     words AS MATERIALIZED (SELECT to_tsquery('simple', word) AS q, (SELECT count(*) FROM app.readable_matches(to_tsquery('simple', word))) AS df
+                         FROM unnest($1::TEXT[]) word),
+                     weighed AS MATERIALIZED (SELECT q, greatest(ln((n - df + 0.5) / (df + 0.5)), 0.000001) AS weight,
+                         CASE WHEN df * 2 > n THEN $6::BIGINT END AS most FROM words, total WHERE df > 0)
+                     SELECT hit, sum(b.rank * weight) AS rank FROM weighed CROSS JOIN LATERAL app.best_matches(weighed.q, $2, $3, $4, $5, weighed.most) b
+                     GROUP BY hit ORDER BY 2 DESC, hit COLLATE \"C\" LIMIT $6::BIGINT)";
+                (array(prefix_last(words)), best, "to_tsquery('simple', array_to_string($1::TEXT[], ' | '))")
+            } else {
+                let best = "app.best_matches(to_tsquery('simple', $1), $2, $3, $4, $5, $6::BIGINT)";
+                (format!("{}:*", words.join(" & ")), best, "to_tsquery('simple', $1)")
+            };
             // Excerpts are slow to make, so only the best hits get one.
             let sql = format!(
-                "SELECT {}, title, ts_headline('simple', coalesce(search_text, ''), query, 'StartSel=\"\", StopSel=\"\", MaxWords=24, MinWords=8') \
-                 FROM to_tsquery('simple', $1) query, app.best_matches(query, $2, $3, $4, $5, $6::BIGINT) best \
-                 JOIN documents ON documents.uri = best.hit ORDER BY best.rank DESC, uri COLLATE \"C\"",
+                "SELECT {}, title, ts_headline('simple', coalesce(search_text, ''), {query}, 'StartSel=\"\", StopSel=\"\", MaxWords=24, MinWords=8') \
+                 FROM {best} best JOIN documents ON documents.uri = best.hit ORDER BY best.rank DESC, uri COLLATE \"C\"",
                 doc_cols()
             );
-            let p =
-                [Some(format!("{}:*", words.join(" & "))), q.domain.clone(), q.project.clone(), q.doc_type.clone(), q.tier.map(|x| x.to_string()), t(q.limit)];
+            let p = [Some(terms), q.domain.clone(), q.project.clone(), q.doc_type.clone(), q.tier.map(|x| x.to_string()), t(q.limit)];
             c.query(&sql, &p)?
                 .into_iter()
                 .map(|mut r| {
                     let snippet = r.pop().flatten().unwrap_or_default();
                     let title = r.pop().flatten().unwrap_or_default();
                     Ok(StoredHit { doc: doc_from(r)?, title, snippet })
+                })
+                .collect()
+        })
+    }
+
+    fn openings(&self, ctx: &CallerContext, uris: &BTreeSet<String>, now: Timestamp) -> Res<BTreeMap<String, Opening>> {
+        self.with(ctx, now, |c| {
+            let sql = format!("SELECT uri, title, left(search_text, {OPENING}) FROM documents WHERE uri = ANY ($1::TEXT[]) AND deleted_at IS NULL");
+            c.query(&sql, &[Some(array(uris))])?
+                .into_iter()
+                .map(|r| {
+                    let mut k = Cur::new(r);
+                    Ok((k.text()?, Opening { title: k.opt().unwrap_or_default(), text: k.opt().unwrap_or_default() }))
                 })
                 .collect()
         })
@@ -849,6 +885,17 @@ impl SharedStore for PostgresStore {
     fn documents(&self, ctx: &CallerContext) -> Res<Vec<Document>> {
         self.with(ctx, Timestamp(0), |c| {
             c.query(&format!("SELECT {} FROM documents ORDER BY uri COLLATE \"C\"", doc_cols()), &[])?.into_iter().map(doc_from).collect()
+        })
+    }
+
+    fn deleted(&self, ctx: &CallerContext, at: &Gone<'_>) -> Res<Vec<Document>> {
+        let (filter, p) = match at {
+            Gone::Id(id) => ("uri LIKE $1", vec![Some(format!("%/{id}"))]),
+            Gone::Path { domain, path } => ("domain = $1 AND path = $2", vec![t(domain), t(path)]),
+        };
+        self.with(ctx, Timestamp(0), |c| {
+            let sql = format!("SELECT {} FROM documents WHERE deleted_at IS NOT NULL AND {filter} ORDER BY deleted_at DESC, uri COLLATE \"C\"", doc_cols());
+            c.query(&sql, &p)?.into_iter().map(doc_from).collect()
         })
     }
 

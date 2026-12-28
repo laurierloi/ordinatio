@@ -5,7 +5,7 @@
 //! policy crate, so no query can forget the access rule.
 
 use ordinatio_core::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +142,48 @@ pub struct SearchQuery {
     pub doc_type: Option<String>,
     pub tier: Option<Tier>,
     pub limit: usize,
+    /// Finds documents with some of the words and puts those first that have the most
+    /// telling ones. Otherwise every word must occur, the last one as a beginning.
+    pub any_word: bool,
+}
+
+/// Words that make a question of an English or French sentence and say nothing about its
+/// subject. A text that has many of them would otherwise look like an answer.
+const FILLERS: &[&str] = &[
+    "a", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by", "can", "did", "do", "does", "for", "from", "had", "has", "have", "how", "i", "if",
+    "in", "is", "it", "its", "may", "me", "must", "my", "not", "of", "on", "or", "our", "should", "so", "that", "the", "them", "then", "there", "they", "this",
+    "to", "was", "we", "were", "what", "when", "where", "which", "who", "whom", "whose", "why", "will", "with", "would", "you", "your", "au", "aux", "ce",
+    "ces", "cette", "comment", "dans", "de", "des", "du", "elle", "en", "est", "et", "il", "ils", "je", "l", "la", "le", "les", "ma", "mes", "mon", "ne",
+    "nous", "ou", "où", "par", "pas", "peut", "pour", "pourquoi", "puis", "qu", "quand", "que", "quel", "quelle", "quelles", "quels", "qui", "quoi", "se",
+    "ses", "son", "sont", "sur", "un", "une", "vos", "votre", "vous",
+];
+
+impl SearchQuery {
+    /// Letters and digits only, so that nobody can write a query of their own.
+    pub fn words(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for w in self.text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase) {
+            if !out.contains(&w) {
+                out.push(w);
+            }
+        }
+        if self.any_word && out.iter().any(|w| !FILLERS.contains(&w.as_str())) {
+            out.retain(|w| !FILLERS.contains(&w.as_str()));
+        }
+        out.truncate(32);
+        out
+    }
+}
+
+/// Length of [`Opening::text`].
+pub(crate) const OPENING: i64 = 600;
+
+/// How a document introduces itself, without anything that is written under a condition.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Opening {
+    pub title: String,
+    /// The first characters of its searchable text.
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,6 +199,8 @@ pub trait MetadataStore: Send + Sync {
     fn query_slice(&self, ctx: &CallerContext, f: &SliceFilter, now: Timestamp) -> StoreResult<Vec<Document>>;
     fn query_quads(&self, ctx: &CallerContext, f: &QuadFilter, now: Timestamp) -> StoreResult<Vec<RdfQuad>>;
     fn search(&self, ctx: &CallerContext, q: &SearchQuery, now: Timestamp) -> StoreResult<Vec<StoredHit>>;
+    /// The openings of these live documents, by address. Those the caller may not read are missing.
+    fn openings(&self, ctx: &CallerContext, uris: &BTreeSet<String>, now: Timestamp) -> StoreResult<BTreeMap<String, Opening>>;
     /// Whether some document that the caller may read has this content. Other
     /// callers' uploads stay undetectable (FR-32).
     fn exists_scoped(&self, ctx: &CallerContext, sha256: &str, now: Timestamp) -> StoreResult<bool>;
@@ -192,6 +236,16 @@ pub struct Fork {
     pub blob_sha256: String,
 }
 
+/// How to name a document that may be gone.
+pub enum Gone<'a> {
+    /// The part of an address that promotion does not change.
+    Id(Ulid),
+    Path {
+        domain: &'a str,
+        path: &'a str,
+    },
+}
+
 /// What the shared engine needs beyond [`MetadataStore`]. Both hosts provide it, so
 /// saving, promoting, sharing and the rest exist only once (INV-11).
 ///
@@ -207,6 +261,8 @@ pub trait SharedStore: MetadataStore {
     fn held_by(&self, ctx: &CallerContext, domain: &str, path: &str, owner: &str) -> StoreResult<Option<Document>>;
     /// Every document, deleted ones included.
     fn documents(&self, ctx: &CallerContext) -> StoreResult<Vec<Document>>;
+    /// The deleted documents of an identifier or a path, the last one deleted first.
+    fn deleted(&self, ctx: &CallerContext, at: &Gone<'_>) -> StoreResult<Vec<Document>>;
     /// All shares, also for callers who may edit the text but not the shares.
     fn share_state(&self, ctx: &CallerContext, uri: &Uri) -> StoreResult<Vec<Share>>;
     fn shared_through(&self, ctx: &CallerContext, origin: &str) -> StoreResult<Vec<Document>>;

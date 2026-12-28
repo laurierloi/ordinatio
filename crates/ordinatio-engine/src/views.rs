@@ -225,11 +225,27 @@ impl<B: Backend> Engine<B> {
             }
             _ => {
                 let cap = if mode == IndexStyle::Capped { 200 } else { usize::MAX };
-                index.push_str("| Path | Type | Tier | Trust | Visibility | Access | Address |\n| --- | --- | --- | --- | --- | --- | --- |\n");
+                index.push_str("| Path | About | Type | Tier | Trust | Visibility | Access | Address |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n");
+                let listed: BTreeSet<String> = docs.iter().take(cap).map(|d| d.uri.to_string()).collect();
+                let openings = self.store.openings(ctx, &listed, now).map_err(store_error)?;
+                let paths: BTreeMap<&Uri, &str> = docs.iter().zip(entries).map(|(d, e)| (&d.uri, e.path.as_str())).collect();
                 for (d, e) in docs.iter().zip(entries).take(cap) {
                     let access = if e.mode == FileMode::ReadWrite { "edit" } else { "read" };
-                    let _ =
-                        writeln!(index, "| {} | {} | {} | {} | {} | {access} | {} |", cell(&e.path), d.doc_type, d.tier, d.source_trust, d.visibility, d.uri);
+                    let mut about = openings.get(&d.uri.to_string()).map_or_else(String::new, |o| introduce(o, d.source_trust));
+                    if let Some(why) = self.outdated(ctx, d, &paths) {
+                        about = format!("**Outdated: {why}.** {about}");
+                    }
+                    let _ = writeln!(
+                        index,
+                        "| {} | {} | {} | {} | {} | {} | {access} | {} |",
+                        cell(&e.path),
+                        cell(about.trim()),
+                        d.doc_type,
+                        d.tier,
+                        d.source_trust,
+                        d.visibility,
+                        d.uri
+                    );
                 }
                 if entries.len() > cap {
                     let _ = writeln!(index, "\n{} more documents are not listed.", entries.len() - cap);
@@ -258,6 +274,18 @@ impl<B: Backend> Engine<B> {
             out.push(file("_tombstones.jsonl", stones.values().map(|t| format!("{}\n", t.to_json())).collect()));
         }
         Ok(out)
+    }
+
+    /// Why a document should not be followed any more. `paths` has names to prefer for
+    /// what replaced it.
+    fn outdated(&self, ctx: &CallerContext, d: &Document, paths: &BTreeMap<&Uri, &str>) -> Option<String> {
+        match &d.superseded_by {
+            Some(new) => {
+                let name = paths.get(new).map(|p| (*p).to_owned()).or_else(|| self.find(ctx, &new.to_string()).ok().map(|n| full_path(&n)));
+                Some(format!("superseded by `{}`", name.unwrap_or_else(|| new.to_string())))
+            }
+            None => (d.status != DocStatus::Active).then(|| d.status.to_string()),
+        }
     }
 
     /// Drops what no document of the slice holds. Rendered texts are found by a hash that
@@ -296,27 +324,41 @@ impl<B: Backend> Engine<B> {
     pub fn search_documents(&self, ctx: &CallerContext, q: &SearchRequest, within: Option<&SliceFilter>) -> CpResult<SearchResponse> {
         const MOST: usize = 1000;
         let limit = q.limit.clamp(1, MOST as u32) as usize;
-        let sq = SearchQuery {
+        let mut sq = SearchQuery {
             text: q.query.clone(),
             domain: q.domain.clone(),
             project: q.project.clone(),
             doc_type: q.doc_type.clone(),
             tier: q.tier,
-            limit: if within.is_some() { MOST } else { limit },
+            // Some more, so that outdated documents make room for others.
+            limit: if within.is_some() { MOST } else { limit + 20 },
+            any_word: false,
         };
         let active: BTreeSet<String> = match &q.active_slice {
             Some(s) => self.slice_documents(ctx, s, None)?.0.iter().map(|d| d.uri.to_string()).collect(),
             None => BTreeSet::new(),
         };
-        let hits = self.store.search(ctx, &sq, self.now()).map_err(store_error)?;
+        let search = |sq: &SearchQuery| -> CpResult<Vec<StoredHit>> {
+            let mut hits = self.store.search(ctx, sq, self.now()).map_err(store_error)?;
+            hits.retain(|h| within.is_none_or(|f| f.matches(&h.doc)));
+            Ok(hits)
+        };
+        let mut hits = search(&sq)?;
+        // A question rarely has only words that the answer has too.
+        sq.any_word = hits.is_empty() && sq.words().len() > 1;
+        if sq.any_word {
+            hits = search(&sq)?;
+        }
+        hits.sort_by_key(|h| h.doc.status != DocStatus::Active || h.doc.superseded_by.is_some());
         Ok(SearchResponse {
+            only_some_words: Some(sq.any_word && !hits.is_empty()),
             hits: hits
                 .into_iter()
-                .filter(|h| within.is_none_or(|f| f.matches(&h.doc)))
                 .take(limit)
                 .map(|h| SearchHit {
                     in_active_slice: active.contains(&h.doc.uri.to_string()),
-                    path: format!("{}/{}", h.doc.domain, h.doc.display_path.as_deref().unwrap_or(&h.doc.path)),
+                    outdated: self.outdated(ctx, &h.doc, &BTreeMap::new()),
+                    path: full_path(&h.doc),
                     uri: h.doc.uri,
                     title: h.title,
                     snippet: h.snippet,
@@ -325,6 +367,33 @@ impl<B: Backend> Engine<B> {
                 })
                 .collect(),
         })
+    }
+}
+
+/// `<domain>/<path>`, as the owner wrote it.
+pub(crate) fn full_path(d: &Document) -> String {
+    format!("{}/{}", d.domain, d.display_path.as_deref().unwrap_or(&d.path))
+}
+
+/// The title and the first sentence of a document, for choosing what to open. Readers of the
+/// index may follow what it says, so text that came from outside gives only its title.
+fn introduce(o: &Opening, trust: SourceTrust) -> String {
+    let title = short(&o.title, 80);
+    let first = o.text.lines().find(|l| l.starts_with(char::is_alphanumeric) && *l != o.title).unwrap_or("");
+    let end = [". ", "? ", "! "].iter().filter_map(|x| first.find(x)).min().map_or(first.len(), |i| i + 1);
+    match short(&first[..end], 160) {
+        s if s.is_empty() || trust == SourceTrust::UntrustedExternal => title,
+        s if title.is_empty() => s,
+        s => format!("{title}: {s}"),
+    }
+}
+
+/// At most `most` characters, cut between words.
+fn short(s: &str, most: usize) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    match s.char_indices().nth(most) {
+        Some((at, _)) => format!("{} …", s[..at].rsplit_once(' ').map_or(&s[..at], |x| x.0)),
+        None => s,
     }
 }
 

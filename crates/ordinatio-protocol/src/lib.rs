@@ -154,10 +154,16 @@ json_struct! {
         pub tier: Tier,
         pub source_trust: SourceTrust,
         pub in_active_slice: bool,
+        /// Why the document should not be followed any more, for example what replaced it.
+        pub outdated: Option<String>,
     }
 }
 json_struct! {
-    pub struct SearchResponse { pub hits: Vec<SearchHit> }
+    pub struct SearchResponse {
+        pub hits: Vec<SearchHit>,
+        /// No document has all the words, so these have only some of them.
+        pub only_some_words: Option<bool>,
+    }
 }
 json_struct! {
     pub struct EventsSinceRequest { pub slice_id: String, pub since_seq: i64 }
