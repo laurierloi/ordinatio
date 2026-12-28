@@ -198,6 +198,7 @@ pub fn store_contract(make: &dyn Fn() -> Box<dyn MetadataStore>) {
         ("model policy and dreaming", policy_filters),
         ("search", search),
         ("search with some of the words", search_any),
+        ("search with common words", search_any_common),
         ("questions", questions),
         ("openings", openings),
         ("expiry", expiry),
@@ -425,6 +426,30 @@ fn search_any(s: &dyn MetadataStore) {
     for hostile in ["\"", "a* OR b", "NEAR(", "' & | ! ( ) :*", "{}\\", ""] {
         any(s, "user:jf", hostile, 10);
     }
+}
+
+/// A common word still finds its documents beside a rare one, also when the rare one is
+/// only found outside the filter.
+fn search_any_common(s: &dyn MetadataStore) {
+    for (path, project, text) in [
+        ("a.md", "web", "server one"),
+        ("b.md", "web", "server two"),
+        ("c.md", "ops", "server room"),
+        ("d.md", "web", "a walrus"),
+        ("e.md", "web", "server five"),
+    ] {
+        let mut i = item("acme", path, "user:jf", Visibility::Shared).text(text);
+        i.doc.project = Some(project.into());
+        i.save(s).unwrap();
+    }
+    let find = |project: Option<&str>, limit| -> Vec<String> {
+        let q = SearchQuery { text: "server walrus".into(), domain: None, project: project.map(Into::into), doc_type: None, tier: None, limit, any_word: true };
+        s.search(&person("user:jf"), &q, T0).unwrap().into_iter().map(|h| h.doc.path).collect()
+    };
+    let all = find(None, 10);
+    assert!(all.len() == 5 && all[0] == "d.md", "{all:?}");
+    assert_eq!((find(None, 1), find(None, 3).len()), (vec!["d.md".to_owned()], 3));
+    assert_eq!(find(Some("ops"), 10), ["c.md"]);
 }
 
 /// Plain questions about the documentation of this repository, with the heading of the

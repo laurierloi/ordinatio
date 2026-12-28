@@ -623,15 +623,15 @@ impl MetadataStore for PostgresStore {
         }
         self.with(ctx, now, |c| {
             // Every word must occur. Or each word counts the more the fewer documents have it,
-            // as in SQLite. Those in more than half of the documents say next to nothing and
-            // would be slow to rank, so they are left out unless there is no other.
+            // as in SQLite. One in more than half of them says next to nothing, so only its best
+            // hits are looked at: they fill the list when the telling words find too few.
             let (terms, best, query) = if q.any_word {
                 let best = "(WITH total AS MATERIALIZED (SELECT count(*) AS n FROM documents WHERE deleted_at IS NULL),
                      words AS MATERIALIZED (SELECT to_tsquery('simple', word) AS q, (SELECT count(*) FROM app.readable_matches(to_tsquery('simple', word))) AS df
                          FROM unnest($1::TEXT[]) word),
-                     telling AS MATERIALIZED (SELECT q, greatest(ln((n - df + 0.5) / (df + 0.5)), 0.000001) AS weight FROM words, total
-                         WHERE df > 0 AND (df * 2 <= n OR NOT EXISTS (SELECT 1 FROM words, total WHERE df > 0 AND df * 2 <= n)))
-                     SELECT hit, sum(b.rank * weight) AS rank FROM telling CROSS JOIN LATERAL app.best_matches(telling.q, $2, $3, $4, $5, NULL) b
+                     weighed AS MATERIALIZED (SELECT q, greatest(ln((n - df + 0.5) / (df + 0.5)), 0.000001) AS weight,
+                         CASE WHEN df * 2 > n THEN $6::BIGINT END AS most FROM words, total WHERE df > 0)
+                     SELECT hit, sum(b.rank * weight) AS rank FROM weighed CROSS JOIN LATERAL app.best_matches(weighed.q, $2, $3, $4, $5, weighed.most) b
                      GROUP BY hit ORDER BY 2 DESC, hit COLLATE \"C\" LIMIT $6::BIGINT)";
                 (array(prefix_last(words)), best, "to_tsquery('simple', array_to_string($1::TEXT[], ' | '))")
             } else {

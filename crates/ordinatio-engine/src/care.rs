@@ -478,23 +478,26 @@ impl<B: Backend> Engine<B> {
 }
 
 /// The body and frontmatter of `new`, except for the fields that `keep` names, which come
-/// from `old`. The order stays that of `new`.
+/// from `old`. Order and comments stay those of `new`.
 pub(crate) fn merge_text(old: &str, new: &str, keep: impl Fn(&str) -> bool) -> String {
-    let fields = |t: &str| -> Vec<(String, String)> {
-        let head = t[..body_start(t)].trim_start_matches("---\n").trim_end_matches("---\n");
-        let lines: Vec<&str> = head.lines().collect();
-        let written = |r: std::ops::Range<usize>| lines[r].iter().map(|l| format!("{l}\n")).collect();
-        parse_mapping(head).unwrap_or_default().into_iter().map(|e| (e.key, written(e.lines))).collect()
-    };
-    let mut kept: Vec<(String, String)> = fields(old).into_iter().filter(|f| keep(&f.0)).collect();
-    let mut fm = String::new();
-    for (key, lines) in fields(new) {
-        if !keep(&key) {
-            fm.push_str(&lines);
-        } else if let Some(i) = kept.iter().position(|f| f.0 == key) {
+    let head = |t: &str| t[..body_start(t)].trim_start_matches("---\n").trim_end_matches("---\n").to_owned();
+    let written = |lines: &[&str]| lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+    let (old, theirs) = (head(old), head(new));
+    let (lines, all) = (old.lines().collect::<Vec<_>>(), parse_mapping(&old).unwrap_or_default());
+    let mut kept: Vec<(String, String)> = all.into_iter().filter(|e| keep(&e.key)).map(|e| (e.key, written(&lines[e.lines]))).collect();
+    let lines: Vec<&str> = theirs.lines().collect();
+    let (mut fm, mut at) = (String::new(), 0);
+    for e in parse_mapping(&theirs).unwrap_or_default() {
+        // Comments between two fields belong to neither.
+        fm.push_str(&written(&lines[at.min(e.lines.start)..e.lines.start]));
+        at = e.lines.end;
+        if !keep(&e.key) {
+            fm.push_str(&written(&lines[e.lines]));
+        } else if let Some(i) = kept.iter().position(|f| f.0 == e.key) {
             fm.push_str(&kept.remove(i).1);
         }
     }
+    fm.push_str(&written(&lines[at.min(lines.len())..]));
     fm.extend(kept.into_iter().map(|f| f.1));
     format!("---\n{fm}---\n{}", &new[body_start(new)..])
 }

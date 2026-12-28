@@ -942,7 +942,7 @@ fn history_brings_texts_back() {
 fn restoring_keeps_what_was_decided() {
     let p = Pc::new("pc");
     p.write("work/new.md", "new\n");
-    p.write("work/old.md", "first\n");
+    p.write("work/old.md", "---\n# above\ntags: [x]\n# between\nvisibility: private\n# below\n---\nfirst\n");
     p.clean_sync();
     let (new, first) = (p.doc("work/new.md").uri, p.doc("work/old.md").current_version_id);
     p.write("work/old.md", &p.read("work/old.md").replace("---\nfirst", &format!("status: superseded\nsuperseded_by: \"{new}\"\n---\nsecond")));
@@ -951,7 +951,8 @@ fn restoring_keeps_what_was_decided() {
     p.e.restore(&p.me(), "work/old.md", Some(&first)).unwrap();
     let d = p.doc("work/old.md");
     assert_eq!((d.status, d.superseded_by), (DocStatus::Superseded, Some(new)));
-    assert!(p.read("work/old.md").contains("first"));
+    let t = p.read("work/old.md");
+    assert!(t.contains("first") && t.contains("# above\ntags: [x]\n# between\nvisibility: private\n") && t.matches("# below").count() == 1, "{t}");
     p.check();
 }
 
