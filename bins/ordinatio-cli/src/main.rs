@@ -422,16 +422,19 @@ fn init(raw: &[String]) -> Out {
         Some(r) => Some(storage::Remote::set(&inst.data, &inst.id, r).map_err(storage::init_again)?),
         None => storage::Remote::load(&inst.data)?,
     };
+    let unused = e.store.all_documents().map_err(st)?.is_empty();
     let r = storage::take_in(&e, &ctx, remote.as_ref()).map_err(storage::init_again)?;
-    // Starter documents are rules and skills. Who may not release those leaves missing ones to someone who may.
-    let may_seed = ctx.capabilities.contains(&Capability::DocPromoteCanonical);
+    // Starter documents are rules and skills. Only a new instance gets them here, from someone who may release them.
+    // Joining one that is in use changes nothing: that takes `ord apply`, which can show its changes first.
+    let new = unused && r.received == 0;
+    let may_seed = new && ctx.capabilities.contains(&Capability::DocPromoteCanonical);
     let seeded = if r.waiting.is_empty() && may_seed { e.seed(&ctx).map_err(cp)? } else { vec![] };
     let mut text = format!("Instance `{}` is ready in {}\nYou are {} on {}\n", inst.id, inst.settings.sync_dir, inst.settings.principal, inst.settings.machine);
     if !seeded.is_empty() {
         text.push_str(&format!("Added {} starter documents\n", seeded.len()));
     }
-    if !may_seed {
-        text.push_str("If starter documents are missing, a person can add them with `ord apply`\n");
+    if !may_seed && e.apply_packs(&ctx, true).is_ok_and(|p| !p.created.is_empty()) {
+        text.push_str("Some starter documents are missing here. A person can list them with `ord apply --dry-run` and add them with `ord apply`\n");
     }
     if let Some(r) = &remote {
         text.push_str(&format!("It is exchanged with {}\n", r.remote));
