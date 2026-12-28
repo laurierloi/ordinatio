@@ -197,6 +197,9 @@ pub fn store_contract(make: &dyn Fn() -> Box<dyn MetadataStore>) {
         ("visibility", visibility),
         ("model policy and dreaming", policy_filters),
         ("search", search),
+        ("search with some of the words", search_any),
+        ("questions", questions),
+        ("openings", openings),
         ("expiry", expiry),
         ("events", events),
         ("versions", versions),
@@ -382,7 +385,7 @@ fn search(s: &dyn MetadataStore) {
     a.save(s).unwrap();
     item("acme", "b.md", "user:jf", Visibility::Private).text("a private quick fox").save(s).unwrap();
     let find = |c: &str, t: &str| -> Vec<String> {
-        let q = SearchQuery { text: t.into(), domain: None, project: None, doc_type: None, tier: None, limit: 10 };
+        let q = SearchQuery { text: t.into(), domain: None, project: None, doc_type: None, tier: None, limit: 10, any_word: false };
         let mut v: Vec<String> = s.search(&person(c), &q, T0).unwrap().into_iter().map(|h| h.doc.path).collect();
         v.sort();
         v
@@ -396,6 +399,97 @@ fn search(s: &dyn MetadataStore) {
     a.next().text("lazy dog").save(s).unwrap();
     assert!(find("user:al", "quick").is_empty());
     assert_eq!(find("user:al", "lazy"), ["a.md"]);
+}
+
+fn any(s: &dyn MetadataStore, who: &str, text: &str, limit: usize) -> Vec<String> {
+    let q = SearchQuery { text: text.into(), domain: None, project: None, doc_type: None, tier: None, limit, any_word: true };
+    s.search(&person(who), &q, T0).unwrap().into_iter().map(|h| h.doc.path).collect()
+}
+
+fn search_any(s: &dyn MetadataStore) {
+    for (path, visibility, text) in [
+        ("both.md", Visibility::Shared, "the pelican meets a walrus"),
+        ("one.md", Visibility::Shared, "the pelican rests"),
+        ("mine.md", Visibility::Private, "the pelican and the walrus hide"),
+        ("none.md", Visibility::Shared, "the weather"),
+        ("other.md", Visibility::Shared, "the train"),
+        ("last.md", Visibility::Shared, "the bridge"),
+    ] {
+        item("acme", path, "user:jf", visibility).text(text).save(s).unwrap();
+    }
+    assert_eq!(any(s, "user:al", "why did pelican and walrus", 10)[..2], ["both.md", "one.md"], "more of the words come first");
+    assert!(any(s, "user:jf", "walrus or pelican", 10).contains(&"mine.md".to_owned()));
+    assert!(!any(s, "user:al", "walrus or pelican", 10).contains(&"mine.md".to_owned()), "nobody finds what they cannot read");
+    assert_eq!(any(s, "user:al", "which pelican walr", 1), ["both.md"], "the last word may be a beginning");
+    assert!(any(s, "user:al", "zebra unicorn", 10).is_empty());
+    for hostile in ["\"", "a* OR b", "NEAR(", "' & | ! ( ) :*", "{}\\", ""] {
+        any(s, "user:jf", hostile, 10);
+    }
+}
+
+/// Plain questions about the documentation of this repository, with the heading of the
+/// section that answers each one.
+const QUESTIONS: &[(&str, &[&str])] = &[
+    ("how do I get back a document that somebody deleted", &["One document"]),
+    ("what should we back up every night", &["What to keep"]),
+    ("what do I do when a signing key was stolen", &["If a key leaks"]),
+    ("can a document be removed forever including the backups", &["Erasing for good"]),
+    ("how do people log in with google", &["Sign-in services"]),
+    ("which ports or software do I need to install the server", &["Install on one machine"]),
+    ("why are two files with the same name on google drive a problem", &["Problems"]),
+    ("how do I connect my folder to dropbox without the desktop program", &["Set up", "Remotes through rclone"]),
+    ("what happens when most files are missing on the remote", &["What it does", "Local mode"]),
+    ("how is an existing folder moved to the server", &["A synced folder moves in"]),
+    ("who can see something after I share it with a link", &["Sharing"]),
+    ("does a valid signature make an imported document trusted", &["Transfers and bundles"]),
+    ("is a validator safe to run with untrusted code", &["Validators"]),
+    ("can a pack add new people or agents", &["Packs"]),
+    ("how do I check that nothing is missing in the storage", &["Check"]),
+    ("which storage services were never tested for real", &["Not verified"]),
+];
+
+/// FR-11: a question finds its answer, although few answers repeat all of its words.
+fn questions(s: &dyn MetadataStore) {
+    let docs = [
+        include_str!("../../../docs/server.md"),
+        include_str!("../../../docs/runbook.md"),
+        include_str!("../../../docs/rclone.md"),
+        include_str!("../../../docs/decisions.md"),
+        include_str!("../../../docs/status.md"),
+    ];
+    let mut names = Vec::new();
+    for section in docs.iter().flat_map(|d| d.split("\n## ").skip(1)) {
+        let (title, body) = section.split_once('\n').unwrap();
+        let mut i = item("acme", &format!("{}.md", names.len()), "user:jf", Visibility::Shared).text(body);
+        i.derived.title = title.into();
+        i.save(s).unwrap();
+        names.push(title);
+    }
+    let mut found = 0;
+    for (q, answers) in QUESTIONS {
+        assert!(answers.iter().all(|a| names.contains(a)), "a section was renamed: {answers:?}");
+        let hits: Vec<&str> = any(s, "user:jf", q, 5).iter().map(|p| names[p.trim_end_matches(".md").parse::<usize>().unwrap()]).collect();
+        let ok = hits.iter().any(|h| answers.contains(h));
+        println!("{} {q}: {hits:?}", if ok { "found " } else { "missed" });
+        found += usize::from(ok);
+    }
+    println!("{found} of {} answered in {} sections", QUESTIONS.len(), names.len());
+    assert!(found >= 13, "only {found} of {} questions found their answer", QUESTIONS.len());
+}
+
+fn openings(s: &dyn MetadataStore) {
+    let mut a = item("acme", "a.md", "user:jf", Visibility::Shared).text(&"é".repeat(5000));
+    a.derived.title = "Bridge".into();
+    a.save(s).unwrap();
+    let b = item("acme", "b.md", "user:jf", Visibility::Private).text("a secret");
+    b.save(s).unwrap();
+    let all = [a.doc.uri.to_string(), b.doc.uri.to_string()].into();
+    let seen = s.openings(&person("user:al"), &all, T0).unwrap();
+    assert_eq!(seen.len(), 1, "only what the caller may read");
+    let o = &seen[&a.doc.uri.to_string()];
+    assert!(o.title == "Bridge" && o.text.starts_with("éé") && o.text.chars().count() < 1000);
+    assert_eq!(s.openings(&person("user:jf"), &all, T0).unwrap().len(), 2);
+    assert!(s.openings(&person("user:jf"), &Default::default(), T0).unwrap().is_empty());
 }
 
 fn expiry(s: &dyn MetadataStore) {

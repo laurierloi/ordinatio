@@ -51,6 +51,12 @@ itself through [rclone](https://rclone.org): `ord remote set gdrive:Scriptorium`
 Try it on a copy of your notes first: `ord sync` adds frontmatter to every Markdown file
 in the folder.
 
+Every version is kept, and a deleted document can come back:
+
+    ord search "how do we name branches"        # finds the closest if no document has all the words
+    ord log work/rules/naming.md                # its versions, also after it was deleted
+    ord restore work/rules/naming.md            # add --version <id> to go back to an older text
+
 An agent gets its own folder with only what it may see:
 
     ord mount work ~/agent-work --as agent:helper

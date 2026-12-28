@@ -426,10 +426,10 @@ fn event_from(r: &[Value]) -> Res<(i64, DomainEvent)> {
     ))
 }
 
-/// Turns user text into a safe FTS5 query: every word must occur, the last as a prefix.
-fn fts_query(text: &str) -> Option<String> {
-    let words: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(32).map(|w| format!("\"{w}\"")).collect();
-    (!words.is_empty()).then(|| format!("{}*", words.join(" ")))
+/// A safe FTS5 query: every word must occur, or any of them.
+fn fts_query(q: &SearchQuery) -> Option<String> {
+    let words: Vec<String> = q.words().into_iter().map(|w| format!("\"{w}\"")).collect();
+    (!words.is_empty()).then(|| format!("{}*", words.join(if q.any_word { " OR " } else { " " })))
 }
 
 impl SqliteStore {
@@ -1122,7 +1122,7 @@ impl MetadataStore for SqliteStore {
     }
 
     fn search(&self, ctx: &CallerContext, q: &SearchQuery, now: Timestamp) -> Res<Vec<StoredHit>> {
-        let Some(m) = fts_query(&q.text) else {
+        let Some(m) = fts_query(q) else {
             return Ok(Vec::new());
         };
         let mut c = self.lock();
@@ -1141,6 +1141,21 @@ impl MetadataStore for SqliteStore {
             };
             if q.matches(&d) && readable(&mut c, ctx, &d, now)? {
                 out.push(StoredHit { doc: d, title: r[1].text().unwrap_or("").to_owned(), snippet: r[2].text().unwrap_or("").to_owned() });
+            }
+        }
+        Ok(out)
+    }
+
+    fn openings(&self, ctx: &CallerContext, uris: &BTreeSet<String>, now: Timestamp) -> Res<BTreeMap<String, Opening>> {
+        let mut c = self.lock();
+        let mut out = BTreeMap::new();
+        for r in c.query("SELECT uri, title, substr(body_text, 1, ?) FROM documents_fts", &[OPENING.into()])? {
+            let text = |i: usize| r[i].text().unwrap_or("").to_owned();
+            if uris.contains(&text(0))
+                && let Some(d) = load(&mut c, &text(0))?
+                && readable(&mut c, ctx, &d, now)?
+            {
+                out.insert(text(0), Opening { title: text(1), text: text(2) });
             }
         }
         Ok(out)

@@ -527,6 +527,8 @@ pub fn run(cmd: &str, raw: &[String], l: Link, g: &Global) -> Option<Out> {
         "resolve" => resolve(raw, l),
         "search" => search(raw, &l),
         "show" => show(raw, &l),
+        "log" => log(raw, &l),
+        "restore" => restore(raw, &l),
         "new" => new(raw, &l),
         "lint" => lint(raw, &l),
         "promote" => promote(raw, &l),
@@ -641,9 +643,24 @@ fn show(raw: &[String], l: &Link) -> Out {
     let a = Args::parse(raw, &["version"], &[])?;
     a.at_most(1)?;
     let (d, b) = fetch(l, a.need(0, "uri|path")?, a.get("version"))?;
-    let t =
-        String::from_utf8(b).map_err(|_| problem("NotText", format!("`{}` is not a text.", d.path), "It is an asset.", format!("ord blob fetch {}", d.uri)))?;
-    done(t.clone(), obj(vec![("document", d.to_json()), ("text", s(&t))]))
+    crate::show_output(&d, b)
+}
+
+fn log(raw: &[String], l: &Link) -> Out {
+    let a = Args::parse(raw, &[], &[])?;
+    a.at_most(1)?;
+    let j = l.client()?.get("/v1/documents/history", &[("what", a.need(0, "uri|path")?)]).map_err(cp)?;
+    crate::log_output(&as_report(&j)?)
+}
+
+fn restore(raw: &[String], l: &Link) -> Out {
+    let a = Args::parse(raw, &["version"], &[])?;
+    a.at_most(1)?;
+    let what = a.need(0, "uri|path")?;
+    let mut q = vec![("what", s(what))];
+    q.extend(a.get("version").map(|v| ("version", s(v))));
+    let j = l.client()?.post("/v1/documents/restore", &obj(q)).map_err(cp)?;
+    crate::restore_output(what, &as_report(&j)?)
 }
 
 fn new(raw: &[String], l: &Link) -> Out {

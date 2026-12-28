@@ -635,3 +635,37 @@ fn some_commands_need_a_person() {
     assert!(matches!(code, Some("RemoteFailed" | "NoRclone")), "{j}");
     l.ok(&["remote", "off"]);
 }
+
+/// FR-02 without a server: list, read and bring back older versions.
+#[test]
+fn versions_come_back() {
+    let l = Lab::new();
+    l.write(NOTE, SHARED);
+    l.ok(&["sync"]);
+    let before = l.read(NOTE);
+    l.edit(NOTE, "one", "two");
+    l.ok(&["sync"]);
+    let (_, j) = l.json(&["log", NOTE]);
+    let Some(Json::Arr(v)) = j.get("versions") else { panic!("{j}") };
+    let old = v[1].get("version_id").unwrap().as_str().unwrap().to_owned();
+    assert!(l.ok(&["log", NOTE]).contains("text changed (current)"));
+    assert!(l.ok(&["show", NOTE]).contains("two") && l.ok(&["show", NOTE, "--version", &old]) == before);
+    assert!(l.ord(&["restore", NOTE]).err.contains("ord log"));
+    l.ok(&["restore", NOTE, "--version", &old]);
+    assert_eq!(l.read(NOTE), before);
+    // The same from a mounted folder, by the name that the file has there.
+    l.ok(&["mount", "work", "m", "--as", "agent:helper"]);
+    assert_eq!(l.ok(&["show", "m/note.md"]), before);
+    fs::remove_file(l.dir.join(NOTE)).unwrap();
+    l.ok(&["sync"]);
+    assert_eq!(l.ord(&["show", NOTE]).code, 1);
+    assert!(l.ok(&["log", NOTE]).contains("  deleted\n"));
+    let r = l.ord(&["restore", "m/note.md"]);
+    assert!(r.code == 1 && r.err.contains("not found"), "agents cannot bring documents back: {}", r.err);
+    l.ok(&["restore", NOTE]);
+    assert_eq!(l.read(NOTE), before);
+    assert_eq!(l.ok(&["sync"]), "Everything is up to date.\n");
+    l.ok(&["fsck"]);
+    // Words that no document has all of.
+    assert!(l.ok(&["search", "is there one walrus"]).starts_with("No document has all these words."));
+}

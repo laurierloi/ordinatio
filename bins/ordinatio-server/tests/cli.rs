@@ -189,6 +189,23 @@ fn working_with_a_server() {
             || w.sql("SELECT string_agg(action, ',') FROM data_audit_log").contains("transfer_import")
     );
 
+    // An older text, and a document that was deleted.
+    let log = l.ok(&["log", "work/plan.md"]);
+    let first = log.lines().last().unwrap().split(' ').next().unwrap().to_owned();
+    assert!(log.contains("(current)") && log.contains("created"), "{log}");
+    l.ok(&["restore", "work/plan.md", "--version", &first]);
+    assert!(l.ok(&["show", "work/plan.md"]).contains("The zebra crosses."));
+    g.fails(&["log", "work/plan.md"]);
+    d.ok(&["push", "m"]);
+    fs::remove_file(d.dir.join(there)).unwrap();
+    d.ok(&["push", "m", "--confirm-deletes"]);
+    l.fails(&["show", "work/plan.md"]);
+    assert!(l.ok(&["show", "work/plan.md", "--version", &first]).contains("The zebra crosses."));
+    g.fails(&["restore", "work/plan.md"]);
+    l.ok(&["restore", "work/plan.md"]);
+    assert!(l.ok(&["show", "work/plan.md"]).contains("The zebra crosses."));
+    assert!(l.ok(&["search", "where does that zebra go"]).starts_with("No document has all these words."));
+
     // Erasing asks first.
     assert!(l.fails(&["purge", "work/plan.md"]).contains("--confirm"));
     l.ok(&["hold", "work/plan.md"]);

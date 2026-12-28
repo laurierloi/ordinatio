@@ -495,7 +495,7 @@ impl<B: Backend> Engine<B> {
         Ok(was.filter(|w| *w != SourceTrust::HumanAuthored && new.source_trust == SourceTrust::HumanAuthored))
     }
 
-    fn version_text(&self, ctx: &CallerContext, d: &Document, version: &str) -> CpResult<Option<Vec<u8>>> {
+    pub(crate) fn version_text(&self, ctx: &CallerContext, d: &Document, version: &str) -> CpResult<Option<Vec<u8>>> {
         let all = self.store.versions(ctx, &d.uri).map_err(store_error)?;
         match all.iter().find(|v| v.version_id == version) {
             Some(v) => self.blobs.get(&v.blob_sha256).map_err(store_error),

@@ -480,14 +480,18 @@ impl App {
 
             // One document
             ("GET", "/v1/documents") => {
-                let d = e.find(ctx, what()?)?;
-                let t = self.text_of(c, &d, f.opt("version"))?;
+                let version = f.opt("version");
+                // A version of a deleted document can be read before it is brought back.
+                let d = if version.is_some() { e.find_any(ctx, what()?)? } else { e.find(ctx, what()?)? };
+                let t = self.text_of(c, &d, version)?;
                 obj(vec![("document", d.to_json()), ("content_base64", base64::Bytes(t).to_json())])
             }
             ("GET", "/v1/documents/versions") => {
                 let d = e.find(ctx, what()?)?;
                 e.store.versions(ctx, &d.uri).map_err(storage)?.to_json()
             }
+            ("GET", "/v1/documents/history") => e.history(ctx, what()?)?.to_json(),
+            ("POST", "/v1/documents/restore") => e.restore(ctx, what()?, f.opt("version"))?.to_json(),
             ("POST", "/v1/documents/pin") => e.pin(ctx, what()?, !f.flag("off"))?.to_json(),
             ("POST", "/v1/documents/hold") => obj(vec![("uri", e.hold(ctx, what()?, !f.flag("off"))?.to_json())]),
             ("POST", "/v1/documents/reject") => {

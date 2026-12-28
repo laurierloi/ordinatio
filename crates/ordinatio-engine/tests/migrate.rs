@@ -93,7 +93,7 @@ fn a_folder_moves_with_its_whole_history() {
     }
     assert!(matches!(t.get_by_uri(&me, &d.uri, now).unwrap(), UriLookup::Aliased(_)));
     assert!(matches!(t.get_by_uri(&me, &gone, now).unwrap(), UriLookup::Tombstoned(_)));
-    let q = SearchQuery { text: "walrus".into(), domain: None, project: None, doc_type: None, tier: None, limit: 5 };
+    let q = SearchQuery { text: "walrus".into(), domain: None, project: None, doc_type: None, tier: None, limit: 5, any_word: false };
     assert_eq!(t.search(&me, &q, now).unwrap().len(), 1);
     let guest = p.ctx(&["user:guest"]);
     assert_eq!(p.e.store.query_slice(&guest, &f, now).unwrap(), t.query_slice(&guest, &f, now).unwrap());

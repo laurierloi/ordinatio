@@ -22,7 +22,7 @@ use instance::{Fail, Instance, io_problem, problem};
 use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_core::*;
 use ordinatio_driver_sync::{DiskWorkspace, StateFile, watch, watch_every};
-use ordinatio_engine::{Engine, Resolution, Severity, ShareItem, ShareReport, SharedDocument, Skipped, SyncReport, block_on};
+use ordinatio_engine::{Engine, History, Resolution, Severity, ShareItem, ShareReport, SharedDocument, Skipped, SyncReport, block_on};
 use ordinatio_gateway_core::{GatewayCore, GatewayError, Keep, MountState, Report};
 use ordinatio_parser::conditional;
 use ordinatio_parser::ignore::Ignore;
@@ -44,9 +44,12 @@ Every day
   ord sync [--watch] [--confirm-deletes]      Store edits and fetch changes
            [--local] [--every <seconds>]      Leave out the remote, or how often to ask it
   ord new <type> \"<title>\" [--domain <d>] [--project <p>] [--print]
-  ord search \"<words>\" [--domain] [--project] [--type] [--tier] [--limit 20]
+  ord search \"<words or question>\" [--domain] [--project] [--type] [--tier] [--limit 20]
   ord lint <path>                             Check a file without storing it
   ord diff <path>                             Compare with the newest or other version
+  ord log <uri|path>                          The versions of a document, also of a deleted one
+  ord show <uri|path> [--version <id>]        Print its text
+  ord restore <uri|path> [--version <id>]     Bring back a deleted document or an older text
   ord resolve <path> --ours|--theirs|--merged [--version <id>]
   ord promote <uri|path> --to working|canonical [--type] [--domain] [--path] [--derived] [--attest-trust]
   ord promote <proposal> --into <uri|path>    Use a proposal as the new text of a document
@@ -98,7 +101,6 @@ Other instances
 Team server
   ord login <https://server> [--provider <p>] [--device] [--workload <p> [--token-file <f>]]
   ord whoami | logout
-  ord show <uri|path> [--version <id>]
   ord purge <uri|path> --confirm              Erase a document and its history for good
   ord token mint --agent <agent> [--slice <s>] [--ttl 1h]
   ord run exec <role> -- <command>            Do a scheduled agent's work, if it is due
@@ -306,7 +308,7 @@ fn run(a: &[String], g: &Global) -> Out {
             "Delete the file, empty the trash and the version history of your sync service, and change any password that was in it",
         ));
     }
-    let server_only = ["login", "logout", "whoami", "token", "run", "show"];
+    let server_only = ["login", "logout", "whoami", "token", "run"];
     if server_only.contains(&cmd.as_str()) && !(cfg!(feature = "remote") && cmd == "login") {
         return Err(problem(
             "NotSignedIn",
@@ -330,6 +332,9 @@ fn run(a: &[String], g: &Global) -> Out {
         "search" => search(rest, g),
         "lint" => lint(rest, g),
         "diff" => diff_cmd(rest, g),
+        "log" => log(rest, g),
+        "show" => show(rest, g),
+        "restore" => restore(rest, g),
         "resolve" => resolve(rest, g),
         "promote" => promote(rest, g),
         "pin" => pin(rest, g),
@@ -592,8 +597,15 @@ fn search(raw: &[String], g: &Global) -> Out {
 
 fn search_output(r: &SearchResponse) -> Out {
     let mut t = String::new();
+    if r.only_some_words == Some(true) {
+        t.push_str("No document has all these words. Closest first:\n\n");
+    }
     for h in &r.hits {
-        t.push_str(&format!("{}\n    {} [{}, {}]\n    {}\n", h.path, h.title, h.tier, h.source_trust, h.snippet.replace('\n', " ")));
+        t.push_str(&format!("{}\n    {} [{}, {}]\n", h.path, h.title, h.tier, h.source_trust));
+        if let Some(why) = &h.outdated {
+            t.push_str(&format!("    Outdated: {why}\n"));
+        }
+        t.push_str(&format!("    {}\n", h.snippet.replace('\n', " ")));
     }
     if r.hits.is_empty() {
         t.push_str("Nothing found.\n");
@@ -748,6 +760,79 @@ fn diff_output(old: &[u8], new: &[u8], from: String, to: String) -> Out {
     let same = t.is_empty();
     let j = obj(vec![("equal", Json::Bool(same)), ("from", Json::Str(from)), ("to", Json::Str(to)), ("diff", Json::Str(t.clone()))]);
     Ok(Output { text: if same { "No differences.\n".into() } else { t }, json: j, code: if same { 0 } else { 2 } })
+}
+
+/// The rights and the name with which a command reaches the document behind a file. The
+/// file may be gone.
+fn stored(s: Session, what: &str) -> Result<(Session, String), Fail> {
+    if Uri::parse(what).is_some() {
+        return Ok((s, what.to_owned()));
+    }
+    match place(&s, what) {
+        Place::Files(rel) => Ok((s, rel)),
+        Place::Mount { rel, state, .. } => {
+            let name = match state.files.iter().find(|f| f.path == rel) {
+                Some(f) => f.uri.to_string(),
+                None if state.domain_prefixed => rel,
+                None => format!("{}/{rel}", state.domains.first().map_or("", String::as_str)),
+            };
+            Ok((mount_session(s, &state)?, name))
+        }
+    }
+}
+
+fn log(raw: &[String], g: &Global) -> Out {
+    let a = Args::parse(raw, &[], &[])?;
+    a.at_most(1)?;
+    let (s, what) = stored(g.open()?, a.need(0, "uri|path")?)?;
+    log_output(&s.e.history(&s.ctx, &what).map_err(cp)?)
+}
+
+fn log_output(h: &History) -> Out {
+    let mut t = format!("{}\n{}\n\n", h.path, h.uri);
+    for v in &h.versions {
+        let who = v.act_as_id.as_ref().map_or_else(|| v.author_id.clone(), |p| format!("{} for {p}", v.author_id));
+        let now = if v.current && h.deleted_at.is_none() { " (current)" } else { "" };
+        t.push_str(&format!("{}  {}  {who}  {}{now}\n", v.version_id, v.at, v.change));
+    }
+    done(t, h.to_json())
+}
+
+fn show(raw: &[String], g: &Global) -> Out {
+    let a = Args::parse(raw, &["version"], &[])?;
+    a.at_most(1)?;
+    let (s, what) = stored(g.open()?, a.need(0, "uri|path")?)?;
+    let (d, b) = match a.get("version") {
+        Some(v) => {
+            let d = s.e.find_any(&s.ctx, &what).map_err(cp)?;
+            let b = s.e.old_text_for(&s.ctx, &d, v).map_err(cp)?;
+            (d, b)
+        }
+        None => {
+            let d = s.e.find(&s.ctx, &what).map_err(cp)?;
+            let b = s.e.text_for(&s.ctx, &d, &d.blob_sha256).map_err(cp)?.0;
+            (d, b)
+        }
+    };
+    show_output(&d, b)
+}
+
+fn show_output(d: &Document, b: Vec<u8>) -> Out {
+    let t =
+        String::from_utf8(b).map_err(|_| problem("NotText", format!("`{}` is not a text.", d.path), "It is an asset.", format!("ord blob fetch {}", d.uri)))?;
+    done(t.clone(), obj(vec![("document", d.to_json()), ("text", Json::Str(t))]))
+}
+
+fn restore(raw: &[String], g: &Global) -> Out {
+    let a = Args::parse(raw, &["version"], &[])?;
+    a.at_most(1)?;
+    let given = a.need(0, "uri|path")?;
+    let (s, what) = stored(g.open()?, given)?;
+    restore_output(given, &s.e.restore(&s.ctx, &what, a.get("version")).map_err(cp)?)
+}
+
+fn restore_output(what: &str, r: &CommitResponse) -> Out {
+    done(format!("Restored {what}\n{}\n", r.uri), r.to_json())
 }
 
 fn resolve(raw: &[String], g: &Global) -> Out {

@@ -135,25 +135,11 @@ impl<B: Backend> Engine<B> {
         }
         let (new, old) = (self.stored(&p.blob_sha256)?, self.stored(&d.blob_sha256)?);
         // Content fields come from the proposal, identity fields from the document.
-        let head = |t: &str| t[..body_start(t)].trim_start_matches("---\n").trim_end_matches("---\n").to_owned();
-        let entries = |h: &str| parse_mapping(h).unwrap_or_default();
-        let mut fm = String::new();
-        let (oh, nh) = (head(&old), head(&new));
-        for (h, keep_identity) in [(&oh, true), (&nh, false)] {
-            let lines: Vec<&str> = h.lines().collect();
-            for e in entries(h) {
-                let identity = IDENTITY.contains(&e.key.as_str()) || e.key == "type";
-                let ours = matches!(e.key.as_str(), "derived_from" | "replaces");
-                if identity == keep_identity && !ours {
-                    fm.extend(lines[e.lines.clone()].iter().map(|l| format!("{l}\n")));
-                }
-            }
-        }
-        let text = format!("---\n{fm}---\n{}", &new[body_start(&new)..]);
+        let text = merge_text(&old, &new, |k| IDENTITY.contains(&k) || k == "type");
         // The text is now the proposal's, so the document is no more trusted than that.
         let trust = if attest { SourceTrust::HumanAuthored } else { SourceTrust::combine([d.source_trust, p.source_trust]) };
-        let text =
-            set_fields(text.as_bytes(), &[("source_trust", Some(trust.to_string()))]).map_err(|e| ControlPlaneError::unprocessable(e.payload(&d.path)))?;
+        let text = set_fields(text.as_bytes(), &[("derived_from", None), ("replaces", None), ("source_trust", Some(trust.to_string()))])
+            .map_err(|e| ControlPlaneError::unprocessable(e.payload(&d.path)))?;
         let shown = d.display_path.clone().unwrap_or_else(|| d.path.clone());
         let r = self.save(ctx, &d.domain, &shown, &text, Some(&d.current_version_id), SaveOptions::default())?;
         if attest && p.source_trust != SourceTrust::HumanAuthored {
@@ -460,6 +446,7 @@ impl<B: Backend> Engine<B> {
                         .then(|| item(d, format!("by {}, {}", d.owner_id, d.source_trust), format!("ord promote {} --to canonical", d.uri)))
                 }),
             ),
+            ("Rules, skills and accepted documents that changed this week", self.followed_changes(ctx)?),
             (
                 "Session notes that expire within 48 hours",
                 pick(&|d| {
@@ -488,6 +475,28 @@ impl<B: Backend> Engine<B> {
         ];
         Ok(Digest { sections: sections.into_iter().filter(|s| !s.1.is_empty()).map(|(t, items)| DigestSection { title: t.into(), items }).collect() })
     }
+}
+
+/// The body and frontmatter of `new`, except for the fields that `keep` names, which come
+/// from `old`. The order stays that of `new`.
+pub(crate) fn merge_text(old: &str, new: &str, keep: impl Fn(&str) -> bool) -> String {
+    let fields = |t: &str| -> Vec<(String, String)> {
+        let head = t[..body_start(t)].trim_start_matches("---\n").trim_end_matches("---\n");
+        let lines: Vec<&str> = head.lines().collect();
+        let written = |r: std::ops::Range<usize>| lines[r].iter().map(|l| format!("{l}\n")).collect();
+        parse_mapping(head).unwrap_or_default().into_iter().map(|e| (e.key, written(e.lines))).collect()
+    };
+    let mut kept: Vec<(String, String)> = fields(old).into_iter().filter(|f| keep(&f.0)).collect();
+    let mut fm = String::new();
+    for (key, lines) in fields(new) {
+        if !keep(&key) {
+            fm.push_str(&lines);
+        } else if let Some(i) = kept.iter().position(|f| f.0 == key) {
+            fm.push_str(&kept.remove(i).1);
+        }
+    }
+    fm.extend(kept.into_iter().map(|f| f.1));
+    format!("---\n{fm}---\n{}", &new[body_start(new)..])
 }
 
 /// Fields that make up the content, for comparing two versions of a seed.

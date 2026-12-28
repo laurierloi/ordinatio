@@ -56,8 +56,9 @@ After a wrong deletion of many documents, or damage to the database:
 
 ## One document
 
-A person can do this alone: `ord show <uri> --version <id>` prints an older version. Deleted documents come
-back when their file is saved again.
+A person can do this alone. `ord log <path>` lists the versions, also of a deleted document, and
+`ord show <path> --version <id>` prints one. `ord restore <path>` brings back a deleted document, and
+with `--version <id>` an older text. Nothing is lost by it, because restoring adds a version.
 
 ## If a key leaks
 

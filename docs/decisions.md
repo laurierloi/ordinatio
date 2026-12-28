@@ -53,10 +53,29 @@ untouched and reported. Headings are recognized in the `#` style only.
 13. **Deleted documents keep their read rule.** Events and markers about them go only to
     those who could read them.
 14. **Reading an old version** needs ownership or `doc:change_visibility`, because it may
-    date from when the document was private.
+    date from when the document was private. Bringing one back needs that too, and the right to
+    save there. Bringing back a deleted document needs `doc:restore`, which the
+    agents of the examples do not have. Without it, `ord log` does not admit that there was one.
 
 15. **`ord new` in a mounted folder** writes the document there, and `ord push` stores it once it
     is filled in. Elsewhere it stores the document at once.
+
+16. **`ord log` and `ord restore`** are additions. Restoring takes the text and the fields that
+    describe it, including how far it is trusted. Address, owner and readers, tier and model
+    policy stay as they are now, so that an old text cannot undo a later decision.
+
+## Search and index
+
+- **A search without a result is asked again with any of the words** instead of all, and the
+  answer says so (`only_some_words`). Rare words count more. Common English and French words such
+  as "how" are left out, since they say nothing about the subject. There is no stemming: "rules"
+  does not find "rule".
+- **Outdated documents come last,** both in a search and by a mark in `_index.md` that names what
+  replaced them.
+- **A summary in `_index.md`** is the `description` of a document, or else its first sentence,
+  never one under a condition. Text marked `untrusted_external` shows only its title, because
+  agents may follow what the index says. On a server that is older than this, descriptions
+  appear once a document is saved again.
 
 ## Sharing
 
