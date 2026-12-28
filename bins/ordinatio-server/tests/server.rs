@@ -398,34 +398,52 @@ fn a_slice_is_a_wall() {
     }
 }
 
-/// The approval lists what a public link will open, and a request tells no outsider a name.
+/// An approval covers exactly the texts that the person saw, and a request tells nobody more
+/// than they may know.
 #[test]
-fn requests_about_folders() {
+fn approvals_cover_what_was_shown() {
     let Some(w) = World::start(false, "") else { return };
     let (me, helper, guest) = (w.as_(ME), w.as_(HELPER), w.as_(GUEST));
     let ask = |c: &[&str], domain: Option<&str>| {
         let c = c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
         helper.post("/v1/requests", &obj(vec![("why", s("x")), ("command", c.to_json()), ("domain", domain.map(str::to_owned).to_json())]))
     };
-    for n in ["a", "b"] {
-        w.save(ME, &format!("work/plan/{n}.md"), "---\nowner_agents_allowed: true\n---\nx\n");
-    }
-    // A name that nobody else could know stays so.
-    assert_eq!(ask(&["share", "work/plan", "--recursive"], None).unwrap_err().error.code, "PrivateFolder");
-    me.post("/v1/share", &obj(vec![("what", s("work/plan")), ("recursive", Json::Bool(true)), ("apply", Json::Bool(true))])).unwrap();
-    let r = ask(&["share", "work/plan", "--recursive", "--link"], None).unwrap();
-    assert!(text(&r, "path").starts_with("work/"), "{r}");
-    let uri = text(r.get("request").unwrap(), "uri").to_owned();
-    let v = me.get("/v1/requests", &[("what", &uri)]).unwrap();
-    assert!(v.get("problem").is_none_or(|p| *p == Json::Null), "{v}");
-    assert!(text(&v, "text").contains("work/plan/a.md") && text(&v, "text").contains("work/plan/b.md"), "{v}");
+    let view = |r: &Json| me.get("/v1/requests", &[("what", text(r.get("request").unwrap(), "uri"))]).unwrap();
+    let approve = |v: &Json| me.post("/v1/requests/approve", &obj(vec![("what", s(text(v, "uri"))), ("version", s(text(v, "version_id")))]));
+    let head = "---\nowner_agents_allowed: true\n---\n";
+    let d = w.save(ME, "work/plan/acme.md", &format!("{head}first text\n"));
+    // A folder has too many texts to show, and a name that others could read.
+    assert_eq!(ask(&["share", "work/plan", "--recursive", "--link"], None).unwrap_err().error.code, "BadRequest");
+    let r = ask(&["share", "work/plan/acme.md", "--link"], None).unwrap();
+    assert!(text(&r, "path").starts_with("work/") && !r.to_string().contains("first text"), "{r}");
+    let v = view(&r);
+    assert!(v.get("problem").is_none_or(|p| *p == Json::Null) && text(&v, "text").contains("first text"), "{v}");
+    // The agent changes the text after the person has read it.
+    let raw = helper.get("/v1/documents", &[("what", "work/plan/acme.md")]).unwrap();
+    let now = String::from_utf8(base64::decode(text(&raw, "content_base64")).unwrap()).unwrap().replace("first", "swapped");
+    let q = vec![
+        ("domain", s("work")),
+        ("path", s("plan/acme.md")),
+        ("content_base64", s(&base64::encode(now.as_bytes()))),
+        ("base_version_id", s(text(&d, "version_id"))),
+    ];
+    me.post("/v1/documents/commit", &obj(q)).unwrap();
+    assert!(approve(&v).is_err());
+    let v = view(&r);
+    assert!(text(&v, "text").contains("swapped text"), "{v}");
     for p in ["/v1/requests", "/v1/digest"] {
-        assert!(!guest.get(p, &[]).unwrap().to_string().contains("plan"), "{p}");
+        assert!(!guest.get(p, &[]).unwrap().to_string().contains("share"), "{p}");
+        assert!(!helper.get("/v1/requests", &[]).unwrap().to_string().contains("acme"));
     }
-    let j = me.post("/v1/requests/approve", &obj(vec![("what", s(&uri)), ("version", s(text(&v, "version_id")))])).unwrap();
-    assert!(j.get("command").unwrap().to_string().contains("--link"));
-    // Who reads a request without a document is for the agent to say.
-    assert_eq!(ask(&["share", "work/plan", "--recursive"], Some("personal")).unwrap_err().error.code, "BadRequest");
+    assert!(approve(&v).unwrap().get("command").unwrap().to_string().contains("--link"));
+    // It belongs to the domain of its document.
+    assert_eq!(ask(&["pin", "work/plan/acme.md"], Some("personal")).unwrap_err().error.code, "BadRequest");
+    // A file and its description are shared together, so both are shown.
+    w.save(ME, "work/scan.pdf", "\u{1}%PDF");
+    w.save(ME, "work/scan.pdf.meta.yaml", "title: Scan\nowner_agents_allowed: true\nvisibility: shared\n");
+    let r = ask(&["share", "work/scan.pdf", "--with", "user:guest"], None).unwrap();
+    let v = view(&r);
+    assert!(text(&v, "text").contains("== work/scan.pdf\n") && text(&v, "text").contains("title: Scan"), "{v}");
 }
 
 /// What the network hears of a deleted document, of a very long text, and of failures.
@@ -501,6 +519,10 @@ fn scheduled_runs_and_exports() {
     let r = me.post("/v1/runs/claim", &obj(vec![("role", s("nightly")), ("window", s("w0"))])).unwrap();
     let other = w.client(text(&r, "access_token"));
     let ask = || other.post("/v1/requests", &obj(vec![("why", s("x")), ("command", vec!["pin".to_owned(), text(&mine, "uri").to_owned()].to_json())]));
+    // What is refused is not counted.
+    let bad =
+        |c: &[&str]| other.post("/v1/requests", &obj(vec![("why", s("x")), ("command", c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>().to_json())]));
+    assert!(bad(&["pin", "work/none.md"]).is_err() && bad(&["sync", "x"]).is_err() && bad(&["pin", "work/pinned.md", "--x"]).is_err());
     ask().unwrap();
     ask().unwrap();
     assert_eq!(ask().unwrap_err().error.code, "ProposalLimit");

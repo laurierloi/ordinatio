@@ -172,6 +172,12 @@ fn requests_cannot_smuggle_anything() {
     ask(&["promote", PROPOSAL, "--path", "--into", "--to", "working"], "needs a value");
     ask(&["share", PROPOSAL, "--nonsense"], "cannot be part");
     ask(&["share", "work/inbox"], "was not found");
+    ask(&["share", "work/inbox", "--recursive"], "one by one");
+    ask(&["unshare", PROPOSAL, "--recursive"], "one by one");
+    ask(&["share", PROPOSAL, "--with", "user:nobody"], "is not known");
+    ask(&["share", PROPOSAL, "--with", "link"], "with `--link`");
+    ask(&["share", PROPOSAL, "--write"], "not given to everyone");
+    ask(&["restore", PROPOSAL, "--version", "bogus"], "has no version");
     ask(&["restore", PROPOSAL], "is not deleted");
     ask(&["purge", PROPOSAL], "needs a team server");
     ask(&["share", PROPOSAL, "--link"], "needs a team server");
@@ -222,29 +228,15 @@ fn risk_and_reach_are_told() {
     l.write("sync/files/work/rules/a.md", &l.read("sync/files/work/rules/a.md").replace("Old.", "New."));
     l.ok(&["sync"]);
     assert!(risk(&["restore", "work/rules/a.md", "--version", &old]).starts_with("high: Others follow"));
-    // A share of a folder lists what it covers, and only that is approved.
-    let plan = |n: &str| l.write(&format!("sync/files/work/project/alpha/{n}.md"), &format!("---\nvisibility: shared\n---\n{n}\n"));
-    plan("one");
-    l.ok(&["sync"]);
-    l.write("sync/files/work/project/alpha/two.md", "private\n");
-    l.ok(&["sync"]);
-    let r = l.ask(&["share", "work/project/alpha", "--recursive"]);
-    let (t, version) = l.shown(&r);
-    assert!(t.contains("--yes") && t.contains("alpha/two.md") && t.contains("alpha/one.md"), "{t}");
-    assert!(l.read("sync/files/work/project/alpha/one.md").contains("visibility") && r.starts_with("scr://work/"), "{r}");
     // A file that is not a text is named.
     fs::create_dir_all(l.0.join("sync/files/work/assets")).unwrap();
     fs::write(l.0.join("sync/files/work/assets/scan.pdf"), b"%PDF\xff\x00\x01").unwrap();
     l.ok(&["sync"]);
+    l.write("sync/files/work/assets/scan.pdf.meta.yaml", "title: Scan\ndescription: hello\n");
+    l.ok(&["sync"]);
     l.ok(&["share", "work/assets/scan.pdf"]);
     let t = l.shown(&l.ask(&["pin", "work/assets/scan.pdf"])).0;
-    assert!(t.contains("About     work/assets/scan.pdf") && t.contains("is not a text"), "{t}");
-    l.write("sync/files/work/project/alpha/three.md", "private\n");
-    l.ok(&["sync"]);
-    assert_eq!(l.ord(&["approve", &r, "--version", &version]).0, 1);
-    let (t, version) = l.shown(&r);
-    assert!(t.contains("alpha/three.md"), "{t}");
-    assert!(l.ok(&["approve", &r, "--version", &version]).contains("alpha/three.md"));
+    assert!(t.contains("About     work/assets/scan.pdf") && t.contains("is not a text") && t.contains("== work/assets/scan.pdf.meta.yaml"), "{t}");
 }
 
 #[test]

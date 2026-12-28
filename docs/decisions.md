@@ -134,13 +134,18 @@ untouched and reported. Headings are recognized in the `#` style only.
 
 - **A person decides, `ord` does the rest.** For anything that it may not do, an agent runs `ord request`.
   The request is a proposal, so the same limits, rejections and history apply. `ord approve` shows the exact command with the
-  text it is about. Approving names the version of the request and of the documents that it names, so none of them can
-  change between reading and deciding. For a recursive share, it also names the list of what it covers.
-  The command runs right after the request is closed, so what someone else saves in that instant is not seen.
+  text it is about, and then runs it once, with the rights of the person.
+- **An approval covers exactly what was shown.** A request names each document that it touches. All of them are shown
+  with their text, together with the file or description that always goes with one, and approving names the version of each.
+  If any of them changes, the person has to look again. What cannot be shown like that cannot be
+  asked for: there are no requests for whole folders or for everything that a document links to. A file that is not a text is named instead.
+- **Three limits remain.** The command runs right after the request is closed, so what someone else saves in that instant is not
+  seen. Whoever gets access to a document also sees its later versions. And an action gets exactly the words shown, but what its
+  program reads by itself is not part of the approval.
 - **A request is stored where its document is,** and names it by address. For an action, an agent that works in several
-  domains names one with `--domain`. A folder has no address, so a request about one needs a document in it that is shared already.
-- **A request that could not work is refused at once**, since a failed command would use up the approval. If one
-  still fails, for example because the person lacks a right, the request stays closed. The command then runs once, with the rights of the person.
+  domains names one with `--domain`. Only a person hears the paths and texts behind the addresses.
+- **Options, names and versions are checked when an agent asks**, since a failed command uses up the approval. If one
+  still fails, for example because the person lacks a right, the request stays closed, and `ord` prints the command.
 - **Accepting works the same way.** `ord promote … --attest-trust` without `--version` only shows the text.
 - **Other processes** are `[[actions]]` in `scriptorium.toml`, each with the hash of its program. Agents can
   ask for one, and it starts when a person approves.

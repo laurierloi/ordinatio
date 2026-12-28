@@ -43,7 +43,7 @@ impl Requests for crate::Session {
         if let Some(p) = not_here(command) {
             return Err(p.boxed());
         }
-        let (path, r) = self.e.request(&self.ctx, command, why, domain).map_err(cp)?;
+        let (path, r) = self.e.request(&self.ctx, command, why, domain, |_| Ok(())).map_err(cp)?;
         Ok((path, self.e.request_view(&self.ctx, &r.uri.to_string()).map_err(cp)?))
     }
     fn all(&self) -> Result<Vec<RequestView>, Fail> {
@@ -79,7 +79,6 @@ fn describe(v: &RequestView) -> String {
     match (&v.replaces, &v.text) {
         (Some(old), Some(new)) => t.push_str(&format!("\nWhat would change:\n\n{}", crate::diff::unified(old, new, "now", "proposed"))),
         (None, Some(text)) => t.push_str(&format!("\nThe text that it is about:\n\n{}\n", indent(text))),
-        (_, None) if !v.about.is_empty() => t.push_str(&format!("\n{} is not a text, so it is not shown here. Look at it before you decide.\n", v.about[0])),
         _ => {}
     }
     t
@@ -119,7 +118,7 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
     }
     // Approved requests are closed first, so that none can run twice.
     let mut r = run(&cmd, g).map_err(|mut e| {
-        e.why.push_str(" The request is closed. If the command should still run, start it yourself.");
+        e.why.push_str(&format!(" The request is closed. If the command should still run, start it yourself: {}", command_line(&v.command)));
         e
     })?;
     r.text = format!("Approved: {}\n{}", command_line(&v.command), r.text);
