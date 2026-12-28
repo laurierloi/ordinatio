@@ -135,7 +135,10 @@ untouched and reported. Headings are recognized in the `#` style only.
 - **A person decides, `ord` does the rest.** For anything that it may not do, an agent runs `ord request`.
   The request is a proposal, so the same limits, rejections and history apply. `ord approve` shows the exact command with the
   text it is about. Approving names the version of the request and of the documents that it names, so none of them can
-  change between reading and deciding. For a recursive share, it also names the list of what would be shared.
+  change between reading and deciding. For a recursive share, it also names the list of what it covers.
+  The command runs right after the request is closed, so what someone else saves in that instant is not seen.
+- **A request is stored where its document is,** and names it by address. For an action, an agent that works in several
+  domains names one with `--domain`. A folder has no address, so a request about one needs a document in it that is shared already.
 - **A request that could not work is refused at once**, since a failed command would use up the approval. If one
   still fails, for example because the person lacks a right, the request stays closed. The command then runs once, with the rights of the person.
 - **Accepting works the same way.** `ord promote … --attest-trust` without `--version` only shows the text.

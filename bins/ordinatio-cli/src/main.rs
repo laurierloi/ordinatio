@@ -65,7 +65,7 @@ Every day
   ord hold <uri|path> [--off]                 Legal hold: never expires, cannot be erased
   ord digest [--all] [--format md|json]       What needs your attention
 Asking and approving
-  ord request \"<why>\" -- <command> <uri> ...  Ask a person to run promote, share, restore, action, ...
+  ord request \"<why>\" [--domain <domain>] -- <command> <uri> ...  Ask a person to run promote, share, restore, action, ...
   ord approve [<request>]                     What waits for you, or one request with its text
   ord approve <request> --version <id>        Run exactly that, once, with your rights
   ord action [<name> [<argument>...]]         Start a process that scriptorium.toml names

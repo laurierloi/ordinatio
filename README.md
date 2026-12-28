@@ -74,7 +74,7 @@ What an agent may not do itself, such as putting a rule in force or sharing a do
     ord promote <request> --reject "<reason>"
 
 The same works for any program of yours, such as a release: name it under `[[actions]]` in
-`scriptorium.toml`. An agent asks with `ord request "<why>" -- action <name>`, and it starts when you approve:
+`scriptorium.toml`. An agent asks with `ord request "<why>" --domain <domain> -- action <name>`, and it starts when you approve:
 
     [[actions]]
     id = "release"

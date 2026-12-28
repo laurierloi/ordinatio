@@ -831,8 +831,11 @@ fn shares(raw: &[String], l: &Link) -> Out {
 }
 
 impl crate::ask::Requests for Link {
-    fn ask(&self, command: &[String], why: &str) -> Result<(String, RequestView), Fail> {
-        let j = self.client()?.post("/v1/requests", &obj(vec![("command", command.to_vec().to_json()), ("why", s(why))])).map_err(cp)?;
+    fn ask(&self, command: &[String], why: &str, domain: Option<&str>) -> Result<(String, RequestView), Fail> {
+        let j = self
+            .client()?
+            .post("/v1/requests", &obj(vec![("command", command.to_vec().to_json()), ("why", s(why)), ("domain", domain.map(str::to_owned).to_json())]))
+            .map_err(cp)?;
         Ok((text(&j, "path").to_owned(), as_report(j.get("request").unwrap_or(&Json::Null))?))
     }
     fn all(&self) -> Result<Vec<RequestView>, Fail> {

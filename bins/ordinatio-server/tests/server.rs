@@ -398,6 +398,36 @@ fn a_slice_is_a_wall() {
     }
 }
 
+/// The approval lists what a public link will open, and a request tells no outsider a name.
+#[test]
+fn requests_about_folders() {
+    let Some(w) = World::start(false, "") else { return };
+    let (me, helper, guest) = (w.as_(ME), w.as_(HELPER), w.as_(GUEST));
+    let ask = |c: &[&str], domain: Option<&str>| {
+        let c = c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        helper.post("/v1/requests", &obj(vec![("why", s("x")), ("command", c.to_json()), ("domain", domain.map(str::to_owned).to_json())]))
+    };
+    for n in ["a", "b"] {
+        w.save(ME, &format!("work/plan/{n}.md"), "---\nowner_agents_allowed: true\n---\nx\n");
+    }
+    // A name that nobody else could know stays so.
+    assert_eq!(ask(&["share", "work/plan", "--recursive"], None).unwrap_err().error.code, "PrivateFolder");
+    me.post("/v1/share", &obj(vec![("what", s("work/plan")), ("recursive", Json::Bool(true)), ("apply", Json::Bool(true))])).unwrap();
+    let r = ask(&["share", "work/plan", "--recursive", "--link"], None).unwrap();
+    assert!(text(&r, "path").starts_with("work/"), "{r}");
+    let uri = text(r.get("request").unwrap(), "uri").to_owned();
+    let v = me.get("/v1/requests", &[("what", &uri)]).unwrap();
+    assert!(v.get("problem").is_none_or(|p| *p == Json::Null), "{v}");
+    assert!(text(&v, "text").contains("work/plan/a.md") && text(&v, "text").contains("work/plan/b.md"), "{v}");
+    for p in ["/v1/requests", "/v1/digest"] {
+        assert!(!guest.get(p, &[]).unwrap().to_string().contains("plan"), "{p}");
+    }
+    let j = me.post("/v1/requests/approve", &obj(vec![("what", s(&uri)), ("version", s(text(&v, "version_id")))])).unwrap();
+    assert!(j.get("command").unwrap().to_string().contains("--link"));
+    // Who reads a request without a document is for the agent to say.
+    assert_eq!(ask(&["share", "work/plan", "--recursive"], Some("personal")).unwrap_err().error.code, "BadRequest");
+}
+
 /// What the network hears of a deleted document, of a very long text, and of failures.
 #[test]
 fn nothing_leaks_at_the_edges() {
@@ -466,6 +496,15 @@ fn scheduled_runs_and_exports() {
     assert_eq!(finish(&agent, "failed").unwrap().get("recorded"), Some(&Json::Bool(false)));
     assert_eq!(propose(&agent, 4).unwrap_err().error.code, "RunEnded");
     assert!(w.sql("SELECT cost_usd, status, jsonb_array_length(proposals_created_json) FROM runs").starts_with("1.250000|succeeded|2"));
+    // A request counts like any other proposal, also when its words are the same.
+    let mine = w.save(ME, "work/pinned.md", "---\nvisibility: shared\n---\nx\n");
+    let r = me.post("/v1/runs/claim", &obj(vec![("role", s("nightly")), ("window", s("w0"))])).unwrap();
+    let other = w.client(text(&r, "access_token"));
+    let ask = || other.post("/v1/requests", &obj(vec![("why", s("x")), ("command", vec!["pin".to_owned(), text(&mine, "uri").to_owned()].to_json())]));
+    ask().unwrap();
+    ask().unwrap();
+    assert_eq!(ask().unwrap_err().error.code, "ProposalLimit");
+    finish(&other, "succeeded").unwrap();
     // Repeated failures stop the role.
     for n in ["w2", "w3"] {
         let r = me.post("/v1/runs/claim", &obj(vec![("role", s("nightly")), ("window", s(n))])).unwrap();

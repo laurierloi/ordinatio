@@ -516,8 +516,9 @@ impl App {
             },
             ("POST", "/v1/requests") => {
                 let command = f.list("command");
-                self.count_proposal(c, &command.join(" "))?;
-                let (path, r) = e.request(ctx, &command, f.need("why")?)?;
+                // Each one takes a person's time, also if the words are the same.
+                self.count_proposal(c, &ordinatio_engine::new_id(e.now()).to_string())?;
+                let (path, r) = e.request(ctx, &command, f.need("why")?, f.opt("domain"))?;
                 obj(vec![("path", s(&path)), ("request", e.request_view(ctx, &r.uri.to_string())?.to_json())])
             }
             ("POST", "/v1/requests/approve") => e.approve(ctx, what()?, f.need("version")?)?.to_json(),

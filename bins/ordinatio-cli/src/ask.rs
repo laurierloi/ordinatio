@@ -15,7 +15,7 @@ const HOW: &str = "ord request \"<why>\" -- promote <uri> --to canonical";
 
 /// Where requests are kept: here, or on a server.
 pub trait Requests {
-    fn ask(&self, command: &[String], why: &str) -> Result<(String, RequestView), Fail>;
+    fn ask(&self, command: &[String], why: &str, domain: Option<&str>) -> Result<(String, RequestView), Fail>;
     fn all(&self) -> Result<Vec<RequestView>, Fail>;
     fn one(&self, what: &str) -> Result<RequestView, Fail>;
     fn approve(&self, what: &str, version: &str) -> Result<RequestView, Fail>;
@@ -39,11 +39,11 @@ fn here(mut v: RequestView) -> RequestView {
 }
 
 impl Requests for crate::Session {
-    fn ask(&self, command: &[String], why: &str) -> Result<(String, RequestView), Fail> {
+    fn ask(&self, command: &[String], why: &str, domain: Option<&str>) -> Result<(String, RequestView), Fail> {
         if let Some(p) = not_here(command) {
             return Err(p.boxed());
         }
-        let (path, r) = self.e.request(&self.ctx, command, why).map_err(cp)?;
+        let (path, r) = self.e.request(&self.ctx, command, why, domain).map_err(cp)?;
         Ok((path, self.e.request_view(&self.ctx, &r.uri.to_string()).map_err(cp)?))
     }
     fn all(&self) -> Result<Vec<RequestView>, Fail> {
@@ -62,22 +62,24 @@ impl Requests for crate::Session {
 }
 
 pub fn request(raw: &[String], at: &dyn Requests) -> Out {
-    let a = Args::parse(raw, &[], &[])?;
+    let a = Args::parse(raw, &["domain"], &[])?;
     a.at_most(1)?;
     let why = a.positional.first().ok_or_else(|| usage("The reason is missing.", HOW))?;
     if a.rest.is_empty() {
         return Err(usage("The command is missing.", HOW));
     }
-    let (path, v) = at.ask(&a.rest, why)?;
+    let (path, v) = at.ask(&a.rest, why, a.get("domain"))?;
     let t = format!("Asked for: {}\n{path}\nNothing has happened yet. A person decides with: ord approve {}\n", command_line(&v.command), v.uri);
     done(t, obj(vec![("path", Json::Str(path)), ("request", v.to_json())]))
 }
 
 fn describe(v: &RequestView) -> String {
-    let mut t = format!("{}\n\nAsked by  {}\nRisk      {}: {}\n\n{}\n", command_line(&v.command), v.by, v.risk, v.risk_why, indent(&v.reason));
+    let about: String = v.about.iter().map(|p| format!("About     {p}\n")).collect();
+    let mut t = format!("{}\n\n{about}Asked by  {}\nRisk      {}: {}\n\n{}\n", command_line(&v.command), v.by, v.risk, v.risk_why, indent(&v.reason));
     match (&v.replaces, &v.text) {
         (Some(old), Some(new)) => t.push_str(&format!("\nWhat would change:\n\n{}", crate::diff::unified(old, new, "now", "proposed"))),
         (None, Some(text)) => t.push_str(&format!("\nThe text that it is about:\n\n{}\n", indent(text))),
+        (_, None) if !v.about.is_empty() => t.push_str(&format!("\n{} is not a text, so it is not shown here. Look at it before you decide.\n", v.about[0])),
         _ => {}
     }
     t

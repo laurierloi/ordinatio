@@ -536,12 +536,13 @@ impl<B: Backend> Engine<B> {
             if let Some(h) = self.hidden_note(d)? {
                 why.push_str(&format!(", {h}"));
             }
-            let attest = if steers.is_some() && d.source_trust != SourceTrust::HumanAuthored { " --attest-trust" } else { "" };
-            out.push(DigestItem {
-                what: views::full_path(d),
-                why,
-                command: format!("ord promote {} --to canonical{attest} --version {}", d.uri, d.current_version_id),
-            });
+            // Without a version, the command shows the text first and then names the version.
+            let last = if steers.is_some() && d.source_trust != SourceTrust::HumanAuthored {
+                "--attest-trust".to_owned()
+            } else {
+                format!("--version {}", d.current_version_id)
+            };
+            out.push(DigestItem { what: views::full_path(d), why, command: format!("ord promote {} --to canonical {last}", d.uri) });
         }
         out.extend(left.into_iter().map(|(by, n)| DigestItem { what: format!("{n} more"), why: format!("by {by}"), command: "ord digest --all".into() }));
         Ok(out)

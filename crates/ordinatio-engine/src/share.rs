@@ -254,7 +254,7 @@ impl<B: Backend> Engine<B> {
     }
 
     /// `<domain>/<folder>/` for a path below a configured domain.
-    fn as_folder(&self, what: &str) -> Option<(String, String)> {
+    pub(crate) fn as_folder(&self, what: &str) -> Option<(String, String)> {
         let w = what.strip_prefix("files/").unwrap_or(what).trim_end_matches('/');
         let (domain, folder) = w.split_once('/').unwrap_or((w, ""));
         self.cfg.domains.contains_key(domain).then(|| (domain.to_owned(), if folder.is_empty() { String::new() } else { nfc::nfc_lower(folder) + "/" }))

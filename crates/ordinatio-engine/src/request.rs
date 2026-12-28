@@ -24,6 +24,8 @@ json_struct! {
         /// `low` or `high`.
         pub risk: String,
         pub risk_why: String,
+        /// Where the documents are that it names.
+        pub about: Vec<String>,
         /// Why the agent asks, in its own words.
         pub reason: String,
         /// What would be accepted or shared, with a sign for each invisible character.
@@ -164,9 +166,18 @@ impl<B: Backend> Engine<B> {
                 args[1] = d.uri.to_string();
                 // Others may read the request, and a path can say too much.
                 if let Some(into) = option(&args, "--into").map(str::to_owned) {
+                    if let Some((n, _)) = options(&args)?.iter().find(|(n, _)| !["--into", "--version", "--attest-trust"].contains(n)) {
+                        return Err(refused(format!("`{n}` does nothing together with `--into`.")));
+                    }
                     let u = self.find(ctx, &into)?.uri.to_string();
-                    let at = args.iter().rposition(|a| *a == into || a.strip_prefix("--into=") == Some(&into)).unwrap_or(1);
-                    args[at] = if args[at] == into { u } else { format!("--into={u}") };
+                    // No value starts with two dashes, so this is the option itself.
+                    for i in 2..args.len() {
+                        if args[i] == "--into" {
+                            args[i + 1].clone_from(&u);
+                        } else if args[i].starts_with("--into=") {
+                            args[i] = format!("--into={u}");
+                        }
+                    }
                 } else {
                     if !matches!(option(&args, "--to"), Some("working" | "canonical")) {
                         return Err(refused("`--to working`, `--to canonical` or `--into <uri>` is missing."));
@@ -196,13 +207,20 @@ impl<B: Backend> Engine<B> {
                     }
                     // A folder has no address.
                     Err(e) => {
-                        let (domain, folder) = target.split_once('/').unwrap_or((&target, ""));
-                        let include = if folder.is_empty() { vec![] } else { vec![format!("{}/**", nfc::nfc_lower(folder.trim_end_matches('/')))] };
-                        let f = SliceFilter { include, ..Default::default() };
-                        let known = option(&args, "--recursive").is_some()
-                            && self.store.query_slice(ctx, &f, self.now()).map_err(store_error)?.iter().any(|d| d.domain == domain);
-                        if !known {
+                        let Some((domain, folder)) = self.as_folder(&target).filter(|_| option(&args, "--recursive").is_some()) else { return Err(e) };
+                        let all = self.store.query_slice(ctx, &SliceFilter::default(), self.now()).map_err(store_error)?;
+                        let below: Vec<_> = all.iter().filter(|d| d.domain == domain && d.path.starts_with(&folder)).collect();
+                        if below.is_empty() {
                             return Err(e);
+                        }
+                        // Others may read the request, so it must not be the first to name the folder.
+                        if !below.iter().any(|d| d.visibility == Visibility::Shared) {
+                            return Err(unprocessable(
+                                "PrivateFolder",
+                                "This cannot be asked for.",
+                                "Nothing in this folder is shared yet, and a request would tell others its name.",
+                                "Ask for its documents one by one. A request names them by address",
+                            ));
                         }
                     }
                 }
@@ -232,11 +250,21 @@ impl<B: Backend> Engine<B> {
         Ok(self.cfg.needs_attestation(&nfc::nfc_lower(&path)))
     }
 
-    /// What a recursive share would cover now, one line for each document.
+    /// What a recursive share covers now, one line for each document. This includes what is
+    /// shared already, since that says nothing about who can read it.
     fn covers(&self, ctx: &CallerContext, args: &[String]) -> CpResult<String> {
-        let with = options(args)?.into_iter().filter(|(n, _)| *n == "--with").map(|(_, w)| self.grantee(w)).collect::<CpResult<Vec<_>>>()?;
+        let mut with = options(args)?.into_iter().filter(|(n, _)| *n == "--with").map(|(_, w)| self.grantee(w)).collect::<CpResult<Vec<_>>>()?;
+        if option(args, "--link").is_some() {
+            with.push(self.grantee("link")?);
+        }
+        for g in with.iter_mut().filter(|g| g.with == ShareWith::Link) {
+            // Stands for the link that is made when the command runs.
+            g.id = "new".into();
+        }
         let r = self.share(ctx, &args[1], &with, option(args, "--write").is_some(), true, false)?;
-        Ok(r.changed.iter().map(|i| format!("{}\n", i.path)).collect())
+        let mut all: Vec<&String> = r.changed.iter().map(|i| &i.path).chain(&r.unchanged).collect();
+        all.sort();
+        Ok(all.into_iter().map(|p| format!("{p}\n")).collect())
     }
 
     /// The configuration decides about its own actions. About the commands of `ord`, this does.
@@ -264,8 +292,9 @@ impl<B: Backend> Engine<B> {
         (risk, why.into())
     }
 
-    /// Stores a request. Returns its path, `<domain>/<path>`.
-    pub fn request(&self, ctx: &CallerContext, args: &[String], why: &str) -> CpResult<(String, CommitResponse)> {
+    /// Stores a request. Returns its path, `<domain>/<path>`. It goes where the document is that
+    /// it is about. For an action, `domain` says who can read it.
+    pub fn request(&self, ctx: &CallerContext, args: &[String], why: &str, domain: Option<&str>) -> CpResult<(String, CommitResponse)> {
         let folder = self.requests_path()?;
         if why.trim().is_empty() {
             return Err(refused("The person needs a reason to decide."));
@@ -273,8 +302,31 @@ impl<B: Backend> Engine<B> {
         let args = self.exact_command(ctx, args)?;
         let _l = self.lock().map_err(store_error)?;
         let about = args.get(1).and_then(|a| Uri::parse(a));
-        let mut open = self.cfg.domains.keys().filter(|d| ctx.domains.contains(d));
-        let domain = about.as_ref().map(|u| u.domain().to_owned()).or_else(|| open.next().cloned()).ok_or_else(hidden)?;
+        let place = match &about {
+            Some(u) => Some(u.domain().to_owned()),
+            None if args[0] == "action" => None,
+            None => self.as_folder(&args[1]).map(|(d, _)| d),
+        };
+        let domain = match (place, domain) {
+            (Some(p), Some(d)) if p != d => return Err(refused(format!("It is about a document in `{p}`, so it belongs there."))),
+            (Some(p), _) => p,
+            (None, Some(d)) => d.to_owned(),
+            (None, None) => {
+                let open: Vec<&str> = self.cfg.domains.keys().filter(|d| ctx.domains.contains(d)).map(String::as_str).collect();
+                match open[..] {
+                    [one] => one.to_owned(),
+                    [] => return Err(hidden()),
+                    _ => {
+                        return Err(unprocessable(
+                            "DomainNeeded",
+                            "It is not clear who may read this request.",
+                            format!("You work in several domains: {}.", open.join(", ")),
+                            "Add --domain <domain> before the lone --",
+                        ));
+                    }
+                }
+            }
+        };
         let id = new_id(self.next_ts().map_err(store_error)?);
         // JSON text is also valid in YAML.
         let words = args.iter().map(|a| json::Json::Str(a.clone()).to_string()).collect::<Vec<_>>().join(", ");
@@ -331,17 +383,20 @@ impl<B: Backend> Engine<B> {
         // If one of these documents changes, the person has to look again.
         let mut version_id = d.current_version_id.clone();
         let about = if known { documents_of(&command) } else { vec![] };
+        let mut places = Vec::new();
         for a in &about {
             if let Ok(d) = self.find_any(ctx, a) {
+                places.push(reveal(&views::full_path(&d)));
                 version_id.push_str(&format!(".{}", &d.current_version_id[d.current_version_id.len().saturating_sub(8)..]));
             }
         }
         let mut text = about.first().and_then(|a| read(a));
         if known && command[0] == "share" && option(&command, "--recursive").is_some() && problem.is_none() {
             match self.covers(ctx, &command) {
+                Ok(t) if t.is_empty() => problem = Some(*refused("Nothing would be shared.").error),
                 Ok(t) => {
                     version_id.push_str(&format!(".{}", &sha256::sha256_hex(t.as_bytes())[..8]));
-                    text = Some(format!("{}\n\nEverything that would be shared now:\n{}", text.unwrap_or_default(), reveal(&t)));
+                    text = Some(format!("{}\n\nEverything that it covers now:\n{}", text.unwrap_or_default(), reveal(&t)));
                 }
                 // Whoever asks may not share, but whoever decides must see this.
                 Err(e) if ctx.kind == PrincipalKind::Human => problem = Some(*e.error),
@@ -357,6 +412,7 @@ impl<B: Backend> Engine<B> {
             by: by.map_or_else(|| d.owner_id.clone(), |v| v.author_id),
             text,
             replaces: option(&command, "--into").and_then(read),
+            about: places,
             risk: risk.to_string(),
             risk_why,
             reason: reveal(body.trim()),

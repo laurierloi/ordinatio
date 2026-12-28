@@ -63,7 +63,7 @@ impl Lab {
     }
     /// The agent asks. Returns the address of the request.
     fn ask(&self, a: &[&str]) -> String {
-        let t = self.ok(&[&["request", "It is finished", "--as", "agent:helper", "--"], a].concat());
+        let t = self.ok(&[&["request", "It is finished", "--domain", "work", "--as", "agent:helper", "--"], a].concat());
         t.trim_end().rsplit(' ').next().unwrap().to_owned()
     }
     fn uri(&self, p: &str) -> String {
@@ -97,6 +97,9 @@ fn a_person_approves_what_an_agent_asks_for() {
     let l = Lab::new("").start();
     assert_eq!(l.agent("inbox/proposals/brief.md", RULE).0, 0);
     let promote = ["promote", PROPOSAL, "--to", "canonical", "--type", "rule", "--path", "rules/brief.md"];
+    // The digest leads to the text, not around it.
+    let d = l.ok(&["digest"]);
+    assert!(!d.contains("--attest-trust --version"), "{d}");
     // The refusal names the way to ask.
     let t = l.no(&[&promote[..], &["--as", "agent:helper"]].concat(), "ord request \"<why>\" -- promote");
     assert!(!t.contains("--as"), "{t}");
@@ -172,6 +175,9 @@ fn requests_cannot_smuggle_anything() {
     ask(&["restore", PROPOSAL], "is not deleted");
     ask(&["purge", PROPOSAL], "needs a team server");
     ask(&["share", PROPOSAL, "--link"], "needs a team server");
+    ask(&["promote", PROPOSAL, "--into", "work/a.md", "--path", "work/a.md"], "does nothing together");
+    // Each request goes to those who may know what it is about.
+    l.no(&["request", "x", "--domain", "personal", "--as", "agent:helper", "--", "pin", PROPOSAL], "belongs there");
     // Written by hand, it gets the same checks when a person looks.
     let by_hand = |name: &str, cmd: &str| {
         let p = format!("inbox/proposals/requests/{name}.md");
@@ -224,7 +230,15 @@ fn risk_and_reach_are_told() {
     l.ok(&["sync"]);
     let r = l.ask(&["share", "work/project/alpha", "--recursive"]);
     let (t, version) = l.shown(&r);
-    assert!(t.contains("--yes") && t.contains("alpha/two.md"), "{t}");
+    assert!(t.contains("--yes") && t.contains("alpha/two.md") && t.contains("alpha/one.md"), "{t}");
+    assert!(l.read("sync/files/work/project/alpha/one.md").contains("visibility") && r.starts_with("scr://work/"), "{r}");
+    // A file that is not a text is named.
+    fs::create_dir_all(l.0.join("sync/files/work/assets")).unwrap();
+    fs::write(l.0.join("sync/files/work/assets/scan.pdf"), b"%PDF\xff\x00\x01").unwrap();
+    l.ok(&["sync"]);
+    l.ok(&["share", "work/assets/scan.pdf"]);
+    let t = l.shown(&l.ask(&["pin", "work/assets/scan.pdf"])).0;
+    assert!(t.contains("About     work/assets/scan.pdf") && t.contains("is not a text"), "{t}");
     l.write("sync/files/work/project/alpha/three.md", "private\n");
     l.ok(&["sync"]);
     assert_eq!(l.ord(&["approve", &r, "--version", &version]).0, 1);
