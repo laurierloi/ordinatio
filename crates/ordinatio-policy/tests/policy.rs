@@ -423,6 +423,40 @@ fn imported_documents_keep_their_limits() {
     }
 }
 
+/// An agent chooses the text, so none may take much longer than its length explains.
+#[test]
+fn searching_long_texts_stays_quick() {
+    let start = std::time::Instant::now();
+    for part in [
+        "[",
+        "![",
+        "]",
+        "![]",
+        "[a]:",
+        "[\n",
+        "![a](",
+        "![a][",
+        "<img ",
+        "<",
+        "<!--",
+        "<!-- a -->",
+        "&",
+        "\\",
+        "\u{200B}",
+        "\u{200B}\n",
+        "[//]:\n",
+        "> - ",
+        "\n",
+    ] {
+        let text = part.repeat(2_000_000 / part.len());
+        find_hidden(&text);
+        ordinatio_policy::reveal(&text);
+        let nested = "[".repeat(500_000) + &"]".repeat(500_000);
+        find_hidden(&nested);
+        assert!(start.elapsed().as_secs() < 60, "{part:?} takes too long");
+    }
+}
+
 #[test]
 fn hidden_text_is_found() {
     let kinds = |t: &str| find_hidden(t).iter().map(|h| (h.kind, h.line)).collect::<Vec<_>>();
@@ -465,6 +499,12 @@ fn hidden_text_is_found() {
         ("![P  q]\n\n[p Q]:\n  <https://x.example/p.png>", vec![(OutsideImage, 1)]),
         ("ok\n![b](\nhttps://x.example/p.png)", vec![(OutsideImage, 2)]),
         ("<img\nsrc='//x.example/p.png'>", vec![(OutsideImage, 1)]),
+        ("![x [b](c.png)](https://x.example/p.png)", vec![(OutsideImage, 1)]),
+        ("![a\\]b][p]\n\n- [p]: https://x.example/p.png", vec![(OutsideImage, 1)]),
+        ("![x](&#104;ttps://x.example/p.png)", vec![(OutsideImage, 1)]),
+        ("![x](\\/\\/x.example/p.png)", vec![(OutsideImage, 1)]),
+        ("<picture><source srcset=\"https&#x3a;//x.example/p.png\"></picture>", vec![(OutsideImage, 1)]),
+        ("<video poster=\"https://x.example/p.png\">", vec![(OutsideImage, 1)]),
         ("![a](assets/p.png) and [b](https://x.example)", vec![]),
         ("![a][p] and [q]\n\n[p]: assets/p.png\n[q]: https://x.example", vec![]),
     ] {

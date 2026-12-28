@@ -596,11 +596,16 @@ fn token(raw: &[String], l: &Link) -> Out {
 }
 
 fn push(raw: &[String], l: Link) -> Out {
-    let a = Args::parse(raw, &[], &["confirm-deletes"])?;
+    let a = Args::parse(raw, &[], &["confirm-deletes", "remove"])?;
     a.at_most(1)?;
     let (root, _, m) = mounted(&l, a.need(0, "dir")?)?;
     let l = as_mounted(l, &m)?;
-    Ok(gateway_output(&with_gateway(&l, &root, m, |g| block_on(g.push(a.flag("confirm-deletes"))))?))
+    let r = with_gateway(&l, &root, m, |g| block_on(g.push(a.flag("confirm-deletes"))))?;
+    let mut out = gateway_output(&r);
+    if a.flag("remove") {
+        crate::remove_folder(&root, &StateFile::new(&l.data, &root), &r, &mut out)?;
+    }
+    Ok(out)
 }
 
 fn diff(raw: &[String], l: Link) -> Out {
@@ -984,13 +989,9 @@ fn agent_run(raw: &[String], l: &Link) -> Out {
             own.client()?.post("/v1/runs/finish", &result(if good { "succeeded" } else { "failed" })?).map_err(cp)?;
             let (ok, r) = r?;
             let mut o = gateway_output(&r);
-            let left = crate::left_behind(&dir);
-            if good && !left.is_empty() {
-                crate::list(&mut o.text, "local", &left);
-                o.text.push_str(&format!("The folder {} was kept, because not everything in it was sent.\n", dir.display()));
-            } else if good && a.get("dir").is_none() {
-                StateFile::new(&own.data, &dir.canonicalize().unwrap_or_else(|_| dir.clone())).remove();
-                let _ = fs::remove_dir_all(&dir);
+            if good && a.get("dir").is_none() {
+                let root = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+                crate::remove_folder(&root, &StateFile::new(&own.data, &root), &r, &mut o)?;
             } else if !good {
                 o.text.push_str(&format!("The run failed{}. Its folder is {}\n", if ok { "" } else { " in its command" }, dir.display()));
                 o.code = 1;

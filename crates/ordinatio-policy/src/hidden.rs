@@ -106,77 +106,146 @@ fn invisible(text: &str) -> Vec<(usize, char)> {
     out
 }
 
-fn line_of(text: &str, at: usize) -> usize {
-    text[..at].matches('\n').count() + 1
+/// The beginning of a web address, as a page would read it: without `\\` and with `&#104;` as `h`.
+fn is_web(target: &str) -> bool {
+    let word = target.trim_start_matches(|c: char| c.is_whitespace() || c == '<');
+    let word: String = word.chars().take(200).take_while(|c| !c.is_whitespace() && !matches!(c, ')' | '>' | '[' | ']')).collect();
+    let word = plain(&word).to_ascii_lowercase();
+    word.starts_with("http://") || word.starts_with("https://") || word.starts_with("//")
 }
 
-/// Where a text shows an image from another server: `![a](b)`, `![a][b]` with `[b]: c`
-/// elsewhere, or `<img>`. Each may go on in the next line.
+/// Resolves the ways to spell the characters of an address differently.
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(['&', '\\']) {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        // The longest one that matters here is `&colon;`, apart from zeros in front of a number.
+        let end = tail.bytes().take(12).position(|b| b == b';').filter(|_| rest.as_bytes()[i] == b'&');
+        let c = end.and_then(|e| match &tail[..e] {
+            "colon" => Some(':'),
+            "sol" => Some('/'),
+            n => {
+                let n = n.strip_prefix('#')?;
+                let code = n.strip_prefix(['x', 'X']).map_or_else(|| n.parse().ok(), |h| u32::from_str_radix(h, 16).ok());
+                code.and_then(char::from_u32)
+            }
+        });
+        if let (Some(c), Some(e)) = (c, end) {
+            out.push(c);
+            rest = &tail[e + 1..];
+        } else {
+            if rest.as_bytes()[i] == b'&' {
+                out.push('&');
+            }
+            rest = tail;
+        }
+    }
+    out + rest
+}
+
+/// Pairs of `[` and `]` that belong together, in the order in which they end.
+struct Pair {
+    open: usize,
+    close: usize,
+    /// Whether there are no others in it. Only such a pair can be the name of an address.
+    inner: bool,
+}
+
+fn pairs(text: &str) -> Vec<Pair> {
+    let (mut out, mut open) = (Vec::new(), Vec::<(usize, bool)>::new());
+    let (mut escaped, mut line_is_empty) = (false, false);
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'[' => {
+                if let Some(o) = open.last_mut() {
+                    o.1 = false;
+                }
+                open.push((i, true));
+            }
+            b']' => {
+                if let Some((o, inner)) = open.pop() {
+                    out.push(Pair { open: o, close: i, inner });
+                }
+            }
+            // Nothing goes on after an empty line.
+            b'\n' if line_is_empty => open.clear(),
+            _ => {}
+        }
+        line_is_empty = b == b'\n' || line_is_empty && matches!(b, b' ' | b'\t' | b'\r');
+    }
+    out
+}
+
+/// Where a text shows an image or a film from another server: `![a](b)`, `![a][b]` with
+/// `[b]: c` elsewhere, or a tag such as `<img>`. Each may go on in the next line. An agent may
+/// have written the text, so the time must not grow faster than its length.
 fn outside_images(text: &str) -> Vec<usize> {
-    // Keeps every position as it is.
-    let low = text.to_ascii_lowercase();
-    let web = |s: &str| {
-        let s = s.trim_start_matches(|c: char| c.is_whitespace() || c == '<');
-        s.starts_with("http://") || s.starts_with("https://") || s.starts_with("//")
+    const LONGEST_NAME: usize = 1000;
+    let name = |p: &Pair| {
+        let s = &text[p.open + 1..p.close];
+        (p.inner && s.len() < LONGEST_NAME && !s.trim().is_empty()).then(|| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" "))
     };
-    let name = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut named = std::collections::BTreeSet::new();
-    let mut at = 0;
-    for line in low.split_inclusive('\n') {
-        let indent = line.len() - line.trim_start_matches([' ', '>']).len();
-        if let Some((label, to)) = low[at + indent..].strip_prefix('[').and_then(|r| r.split_once("]:"))
-            && !label.contains("\n\n")
-            && web(to)
-        {
-            named.insert(name(label));
-        }
-        at += line.len();
-    }
+    let pairs = pairs(text);
+    let named: std::collections::BTreeSet<String> =
+        pairs.iter().filter(|p| text[p.close + 1..].strip_prefix(':').is_some_and(is_web)).filter_map(name).collect();
+    let after: std::collections::BTreeMap<usize, &Pair> = pairs.iter().map(|p| (p.open, p)).collect();
     let mut out = Vec::new();
-    for (i, _) in low.match_indices("![") {
-        let rest = low[i + 2..].split("\n\n").next().unwrap_or("");
-        let direct = rest.split_once("](").is_some_and(|(_, to)| web(to));
-        let (alt, more) = rest.split_once(']').unwrap_or((rest, ""));
-        let label = more.strip_prefix('[').and_then(|m| m.split_once(']')).map_or("", |x| x.0);
-        if direct || named.contains(&name(if label.trim().is_empty() { alt } else { label })) {
-            out.push(i);
+    for p in pairs.iter().filter(|p| text[..p.open].ends_with('!')) {
+        let direct = text[p.close + 1..].strip_prefix('(').is_some_and(is_web);
+        let by_name = || after.get(&(p.close + 1)).and_then(|n| name(n)).or_else(|| name(p)).is_some_and(|n| named.contains(&n));
+        if direct || by_name() {
+            out.push(p.open - 1);
         }
     }
-    for (i, _) in low.match_indices("<img") {
-        let tag = low[i..].split('>').next().unwrap_or("");
-        if tag.contains("http://") || tag.contains("https://") || tag.contains("\"//") || tag.contains("'//") || tag.contains("=//") {
-            out.push(i);
+    let low = text.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(i) = low[at..].find('<').map(|i| at + i) {
+        at = i + 1;
+        if ["img", "source", "video", "audio", "image", "iframe", "embed", "object", "input"].iter().any(|t| low[at..].starts_with(t)) {
+            let end = low[at..].find('>').map_or(low.len(), |e| at + e);
+            if plain(&low[at..end]).contains("//") {
+                out.push(i);
+            }
+            at = end;
         }
     }
     out
 }
 
-/// Everything of these kinds in a text, in the order of its lines. Invisible characters are
-/// reported once for each line.
+/// Everything of these kinds in a text, in the order of its lines. Each kind is reported once
+/// for a line.
 pub fn find_hidden(text: &str) -> Vec<Hidden> {
-    let mut out: Vec<Hidden> = Vec::new();
-    for (at, c) in invisible(text) {
-        let line = line_of(text, at);
-        if out.last().is_none_or(|h| h.line != line) {
-            out.push(Hidden { kind: HiddenKind::Invisible, line, what: format!("invisible characters such as U+{:04X}", u32::from(c)) });
-        }
-    }
-    for r in prose_comments(text) {
-        out.push(Hidden { kind: HiddenKind::Comment, line: line_of(text, r.start), what: "a comment that a rendered page leaves out".into() });
-    }
-    for (n, line) in text.lines().enumerate() {
-        let low = line.to_ascii_lowercase();
+    let mut all: Vec<(usize, HiddenKind, char)> = invisible(text).into_iter().map(|(at, c)| (at, HiddenKind::Invisible, c)).collect();
+    all.extend(prose_comments(text).into_iter().map(|r| (r.start, HiddenKind::Comment, ' ')));
+    all.extend(outside_images(text).into_iter().map(|at| (at, HiddenKind::OutsideImage, ' ')));
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
         // The usual way to write a comment without HTML.
-        if low.trim_start().starts_with("[//]:") {
-            out.push(Hidden { kind: HiddenKind::Comment, line: n + 1, what: "a comment that a rendered page leaves out".into() });
+        if line.trim_start().starts_with("[//]:") {
+            all.push((at, HiddenKind::Comment, ' '));
         }
+        at += line.len();
     }
-    out.extend(outside_images(text).into_iter().map(|at| Hidden {
-        kind: HiddenKind::OutsideImage,
-        line: line_of(text, at),
-        what: "an image from another server".into(),
-    }));
-    out.dedup_by(|a, b| a == b);
+    all.sort_unstable();
+    let mut out: Vec<Hidden> = Vec::new();
+    let (mut line, mut from) = (1, 0);
+    for (at, kind, c) in all {
+        line += text.as_bytes()[from..at].iter().filter(|b| **b == b'\n').count();
+        from = at;
+        if out.iter().rev().take_while(|h| h.line == line).any(|h| h.kind == kind) {
+            continue;
+        }
+        let what = match kind {
+            HiddenKind::Invisible => format!("invisible characters such as U+{:04X}", u32::from(c)),
+            HiddenKind::Comment => "a comment that a rendered page leaves out".into(),
+            HiddenKind::OutsideImage => "an image from another server".into(),
+        };
+        out.push(Hidden { kind, line, what });
+    }
     out.sort_by_key(|h| (h.line, h.kind));
     out
 }

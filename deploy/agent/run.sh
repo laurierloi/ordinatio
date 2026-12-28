@@ -52,7 +52,7 @@ clean() {
   if [ -n "$stored" ]; then
     chmod -R u+w "$work" && rm -rf "$work"
   else
-    echo "The folder $work/slice was kept. To store it: ord push $work/slice" >&2
+    echo "The folder $work/slice was kept. To try again: ord push $work/slice" >&2
   fi
 }
 trap clean EXIT
@@ -91,11 +91,7 @@ docker run --rm --name "$id" "${net[@]}" --user "$(id -u):$(id -g)" \
   -v "$work/slice:/work" -w /work ${options[@]+"${options[@]}"} "$image" "$@" || status=$?
 
 # Out here, with the rights that the folder was mounted with.
-if ord push "$work/slice"; then
-  # Names that start with a dot are not stored, such as a new Git repository.
-  left=$(find "$work/slice" -mindepth 1 -name '.*' ! -name .DS_Store -prune)
-  if [ -n "$left" ]; then echo "Not stored:" "$left" >&2; else stored=yes; fi
-else
-  status=1
-fi
+# It removes the folder only if nothing in it would be lost.
+ord push "$work/slice" --remove || status=1
+[ -e "$work/slice" ] || stored=yes
 exit "$status"

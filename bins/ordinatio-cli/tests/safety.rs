@@ -174,6 +174,11 @@ fn nothing_is_lost_under_a_dot_name() {
     // Neither is a repository that the agent made.
     let t = run("e4", "mkdir -p code/.git; echo x > code/.git/HEAD");
     assert!(t.contains("code/.git") && t.contains("was kept") && l.exists("e4/code/.git/HEAD"), "{t}");
+    // Nor any other file that is never stored.
+    for (n, make, name) in [("e5", "echo x > draft~", "draft~"), ("e6", "ln -s n.md link.md", "link.md"), ("e7", "echo x > data.part", "data.part")] {
+        let t = run(n, make);
+        assert!(t.contains(name) && t.contains("was kept"), "{t}");
+    }
     // A copy may be the document itself, so deleting the document says why it did not work.
     l.agent("k.md", "Text.\n");
     fs::create_dir_all(l.0.join("m/.bak")).unwrap();

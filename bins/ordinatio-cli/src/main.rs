@@ -75,6 +75,7 @@ Folders for agents
                                               Let an agent read across everything once and
                                               propose what to use, improve or structure
   ord push <dir> [--confirm-deletes]          Store what changed in the folder; until then nobody else sees it
+           [--remove]                         Then remove the folder, if nothing in it would be lost
   ord render <path> --role <r> [--group <g>]  Preview conditional text
   ord blob fetch <uri> [--out <file>]
 Packs and templates
@@ -1182,22 +1183,42 @@ fn mount(raw: &[String], g: &Global) -> Out {
     }
 }
 
-/// Whatever in a mounted folder has a name that starts with a dot. None of it is stored,
-/// such as a new Git repository, so it would be lost with the folder.
-fn left_behind(root: &Path) -> Vec<String> {
-    let (mut out, mut todo) = (Vec::new(), vec![root.to_path_buf()]);
+/// Whatever in a mounted folder is not stored exactly as it is there: ignored names, links,
+/// settings, a new Git repository. All of it would be lost with the folder.
+fn left_behind(root: &Path, state: &MountState) -> Vec<String> {
+    let stored: std::collections::BTreeMap<&str, &str> = state.files.iter().map(|f| (f.path.as_str(), f.sha256.as_str())).collect();
+    let (mut out, mut todo) = (Vec::new(), vec![String::new()]);
     while let Some(dir) = todo.pop() {
-        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for e in fs::read_dir(root.join(&dir)).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') && name != ".DS_Store" {
-                out.push(e.path().strip_prefix(root).unwrap_or(&e.path()).display().to_string());
-            } else if e.file_type().is_ok_and(|t| t.is_dir()) {
-                todo.push(e.path());
+            let path = format!("{dir}{name}");
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if name.starts_with('.') { out.push(path) } else { todo.push(path + "/") }
+            } else if !(name == ".DS_Store"
+                || state.synthesized.contains(&path)
+                || e.file_type().is_ok_and(|t| t.is_file())
+                    && stored.get(path.as_str()).is_some_and(|s| fs::read(e.path()).is_ok_and(|b| sha256::sha256_hex(&b) == **s)))
+            {
+                out.push(path);
             }
         }
     }
     out.sort();
     out
+}
+
+/// Removes a mounted folder after a push, if nothing is lost with it.
+fn remove_folder(root: &Path, file: &StateFile, r: &Report, out: &mut Output) -> Result<(), Fail> {
+    let state = file.load().ok_or_else(|| problem("NotMounted", "The mount state is gone.", "Its file was deleted.", "Mount the slice again"))?;
+    let left = left_behind(root, &state);
+    if r.errors.is_empty() && r.conflicts.is_empty() && left.is_empty() {
+        fs::remove_dir_all(root).map_err(|e| io_problem("The folder cannot be removed.", e))?;
+        file.remove();
+    } else {
+        list(&mut out.text, "not sent", &left);
+        out.text.push_str(&format!("The folder {} was kept, because not everything in it was sent.\n", root.display()));
+    }
+    Ok(())
 }
 
 /// Runs a command in a fresh mount, sends its changes and removes the folder.
@@ -1224,15 +1245,7 @@ fn ephemeral(
     let state = file.load().ok_or_else(|| problem("NotMounted", "The mount state is gone.", "Its file was deleted.", "Mount the slice again"))?;
     let r = push(state)?;
     let mut out = gateway_output(&r);
-    let left = left_behind(root);
-    if r.errors.is_empty() && r.conflicts.is_empty() && left.is_empty() {
-        // Everything arrived, so nothing is lost with the folder.
-        fs::remove_dir_all(root).map_err(|e| io_problem("The folder cannot be removed.", e))?;
-        file.remove();
-    } else {
-        list(&mut out.text, "local", &left);
-        out.text.push_str(&format!("The folder {} was kept, because not everything in it was sent.\n", root.display()));
-    }
+    remove_folder(root, file, &r, &mut out)?;
     if !status.success() {
         out.text.push_str(&format!("The command ended with {status}. {}\n", clean::HINT));
         out.code = 1;
@@ -1244,17 +1257,22 @@ fn ephemeral(
 }
 
 fn push(raw: &[String], g: &Global) -> Out {
-    let a = Args::parse(raw, &[], &["confirm-deletes"])?;
+    let a = Args::parse(raw, &[], &["confirm-deletes", "remove"])?;
     a.at_most(1)?;
     let s = g.open()?;
     let dir = a.need(0, "dir")?;
     let root = Path::new(dir).canonicalize().map_err(|e| io_problem(&format!("`{dir}` cannot be opened."), e))?;
-    let state = StateFile::new(&s.inst.data, &root).load().ok_or_else(|| {
+    let file = StateFile::new(&s.inst.data, &root);
+    let state = file.load().ok_or_else(|| {
         problem("NotMounted", format!("`{dir}` is not a mounted slice."), "There is no record of a mount in this folder.", "ord mount <slice> <dir>")
     })?;
     let s = mount_session(s, &state)?;
     let r = with_gateway(&s, &root, state, |g| block_on(g.push(a.flag("confirm-deletes"))))?;
-    Ok(gateway_output(&r))
+    let mut out = gateway_output(&r);
+    if a.flag("remove") {
+        remove_folder(&root, &file, &r, &mut out)?;
+    }
+    Ok(out)
 }
 
 fn render(raw: &[String], g: &Global) -> Out {

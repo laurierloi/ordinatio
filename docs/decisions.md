@@ -138,16 +138,16 @@ untouched and reported. Headings are recognized in the `#` style only.
 - **Only Markdown can be accepted into another document** (`--into`).
 - **Names that start with a dot are settings.** `.claude/settings.json` can start programs, and so can many others, so
   there is no list of them. A mounted folder never holds such a file from the Scriptorium, whoever stored it, and one that a program
-  makes there stays local: `ord push` names it, and a folder that would be removed is kept. A document that seems to have been moved to such a name is not deleted. Elsewhere, only a person can store one. Other names that programs follow by themselves, such as
+  makes there stays local: `ord push` names it, and a folder that would be removed is kept, as it is for any other file that was not stored. A document that seems to have been moved to such a name is not deleted. Elsewhere, only a person can store one. Other names that programs follow by themselves, such as
   `CLAUDE.md`, belong in `attest_globs`.
 - **`read_only` and `writable`** in `identities/` limit what a principal changes. They belong to the principal and not to
-  the slice, since an agent could mount another slice. A pattern for a file also covers its description. Proposals stay possible.
+  the slice, since an agent could mount another slice. What `read_only` says of a file also holds for its description. With `writable`, the description needs a pattern too. Proposals stay possible.
 - **Trust follows the source.** What an agent derives from a document is trusted no more than that
   document. This relies on `derived_from`: an agent that hides its source is not caught.
 - **Hidden text is shown, not judged.** Invisible characters are refused under `attest_globs`, and marked elsewhere.
   Joined emoji, flags, and the marks that Persian, Hebrew or Indian scripts need are let through, one at a time and only where
   they have an effect. Soft hyphens and rare variants of Chinese characters count as invisible too.
-  Comments and outside images give a warning. Whether a visible sentence is meant to mislead
+  Comments and outside images give a warning, for the usual ways to write them; a renderer may know others. Whether a visible sentence is meant to mislead
   an agent is for the reader to say.
 - **`policy.max_waiting_proposals`** (20) limits how many proposals of one agent wait at a time. `ord digest` shows
   at most five proposals of each agent.
