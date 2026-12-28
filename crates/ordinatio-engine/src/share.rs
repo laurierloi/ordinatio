@@ -113,6 +113,17 @@ impl<B: Backend> Engine<B> {
         ))
     }
 
+    /// Who can read a document now, in words.
+    pub(crate) fn readers(&self, ctx: &CallerContext, d: &Document) -> StoreResult<String> {
+        let who = Share::labels(&self.shares_now(ctx, d)?);
+        Ok(match d.visibility {
+            _ if !who.is_empty() => who.join(", "),
+            Visibility::Shared => "everyone".into(),
+            _ if d.owner_agents_allowed => format!("{} and their own agents", d.owner_id),
+            _ => format!("nobody but {}", d.owner_id),
+        })
+    }
+
     /// The shares of a document. Visibility and grants from before shares were recorded
     /// count as direct shares, so that they can be revoked one by one as well.
     fn shares_now(&self, ctx: &CallerContext, d: &Document) -> StoreResult<Vec<Share>> {

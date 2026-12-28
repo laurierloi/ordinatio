@@ -132,6 +132,26 @@ untouched and reported. Headings are recognized in the `#` style only.
 
 **What Ordinatio enforces**, on the server for everyone, and locally for whoever goes through `ord`:
 
+- **An agent asks, a person decides.** With `ord request`, an agent asks a person to accept a proposal, or to start one of the
+  `[[actions]]` in `scriptorium.toml`. The request is a proposal itself, so the same limits, rejections and history apply.
+  `ord approve` shows it, and then runs exactly that, once, with the rights of the person.
+  - *What an approval covers:* the command with the path where the text goes, the text as it would be stored, the text that it
+    replaces, who can read both now, and the hash and the variables of an action's program. The approval names a hash of all that.
+    If any of it changes, the person looks again.
+  - *With a team server:* `ord` works out that hash itself, runs only the command that it read and that the person saw, and only one
+    of the two kinds below. A server that was taken over can still lie about texts and store what it likes, but it cannot start
+    anything else on the computer of the person.
+  - *Once:* the request is closed before its command runs. On a team server that holds for everyone. In a folder that a service such
+    as Dropbox keeps the same, two computers that have not heard from each other yet can each run the same request once.
+  - *What can be asked for:* only these two. Sharing, restoring and deleting for good show or remove more than one text, and
+    each needs its own answer to what a person has to see. An agent can still describe such a wish in a proposal.
+  - *What is checked first:* an approval counts only once, so the text is checked at its new place before, and the program too. If the
+    command still fails, for example because someone saved in that instant, the request stays closed and `ord` prints the command.
+  - *Who learns what:* a request is stored where its document is, and names it by address. Only a person hears the paths and
+    texts behind it. For an action, an agent that works in several domains names one with `--domain`.
+  - *Actions:* the program gets exactly the words shown, its folder, and only the variables under `env`. What it reads by itself is
+    not part of the approval. On a team server, it runs on the computer of the person, with `--config <folder>`.
+  - *Nothing is approved without a person.* Each request has a `risk`, `low` or `high`, which only helps to choose what to read first.
 - **Accepting shows the text first.** `ord promote … --attest-trust` without `--version` only shows it, and prints the command
   that accepts exactly this version. With `--into`, it also names the version of the document that is replaced. If one of them
   changes, the person has to look again.
@@ -160,20 +180,20 @@ untouched and reported. Headings are recognized in the `#` style only.
     document, such as the reason of a rejection or the model that a run reports. What `ord` installs directly from a pack that you trust is refused under `attest_globs` like
     any other text, but gives no warning elsewhere. A text that was stored before this check shows up in `ord lint` and the digest.
 - **`policy.max_waiting_proposals`** (20) limits how many proposals of one agent wait at a time. `ord digest` shows
-  at most five proposals of each agent.
+  requests first, and at most five proposals of each agent.
 
 **What the environment has to enforce:**
 
 | Limit | Where |
 | --- | --- |
 | Files outside the slice, and hosts on the internet | A container, such as [deploy/agent](../deploy/agent/run.sh), or the sandbox of the agent's program |
-| That an agent cannot act as you | The same, or a team server and a token. On your own computer, a program under your account can run `ord promote --as user:…`. |
+| That an agent cannot act as you | The same, or a team server and a token. On your own computer, a program under your account can run `ord approve --as user:…`. |
 | Which tools and connectors an agent has | The program that runs it, and the settings of a scheduled task |
 | What a model may cost | The account of the model's provider |
 | Who merges code | Branch protection on GitHub |
 
-- **`ord` starts programs with a clean environment:** an agent gets a few harmless
-  variables such as `PATH`, and what `--env <NAME>` names. This keeps secrets out of
+- **`ord` starts programs with a clean environment:** an agent or an action gets a few harmless
+  variables such as `PATH`, and what `--env <NAME>` or `env` names. This keeps secrets out of
   its variables. It is not a sandbox: the program can still read your files.
 - **`ord dream` starts Claude Code without your own settings and connectors**, and without any from the folder. It
   passes on only its sign-in variables.

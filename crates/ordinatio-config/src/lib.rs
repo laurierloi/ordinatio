@@ -59,6 +59,31 @@ pub struct HookRef {
     pub sha256: String,
 }
 
+impl HookRef {
+    /// Reads `<file> sha256:<hash>`, where the file belongs to the repository.
+    fn parse(x: &str) -> Option<Self> {
+        let (f, d) = x.split_once(" sha256:")?;
+        let ok = PathValidator::validate("x", f).is_ok() && sha256::is_sha256_hex(d);
+        ok.then(|| Self { file: f.to_owned(), sha256: d.to_owned() })
+    }
+}
+
+str_enum! {
+    /// What an approval puts at stake. `High` cannot be taken back, or others act on it.
+    pub enum Risk { Low = "low", High = "high" }
+}
+
+/// A process that a person may start, and that agents may ask for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionConfig {
+    pub id: String,
+    pub description: String,
+    pub run: HookRef,
+    /// Variables of the person's environment that the program gets, such as a token.
+    pub env: Vec<String>,
+    pub risk: Risk,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackRef {
     pub name: String,
@@ -229,6 +254,10 @@ pub struct Config {
     pub attest_globs: Vec<String>,
     /// How many proposals of one agent may wait for a decision.
     pub max_waiting_proposals: usize,
+    /// Folder where agents ask for what only a person may do.
+    pub requests_path: Option<String>,
+    /// Processes of this repository, by name.
+    pub actions: BTreeMap<String, ActionConfig>,
     /// Folder for upstream changes to documents that were customized here.
     pub pack_updates_path: Option<String>,
     /// Folder for documents rewritten by `ord migrate-docs`.
@@ -490,16 +519,30 @@ impl Config {
         let mut h = top.sub("validators")?;
         let mut allowed_hooks = Vec::new();
         for x in h.list("allowed_hooks")? {
-            let hook = x.split_once(" sha256:").and_then(|(f, d)| {
-                let ok = PathValidator::validate("x", f).is_ok() && d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-                ok.then(|| HookRef { file: f.to_owned(), sha256: d.to_owned() })
-            });
-            match hook {
+            match HookRef::parse(&x) {
                 Some(h) => allowed_hooks.push(h),
                 None => return fail(file, format!("`{x}` in `allowed_hooks` must be a file of this repository and its hash, as `<file> sha256:<hash>`")),
             }
         }
         h.done()?;
+        let mut actions = BTreeMap::new();
+        for mut x in top.rows("actions")? {
+            let Some(id) = x.one_of("id", "a lowercase name", slug)? else { return x.bad("id", "set") };
+            let Some(run) = x.one_of("run", "a file of this repository and its hash, as `<file> sha256:<hash>`", HookRef::parse)? else {
+                return x.bad("run", "set");
+            };
+            let a = ActionConfig {
+                id: id.clone(),
+                description: x.need("description")?,
+                run,
+                env: x.list("env")?,
+                risk: x.one_of("risk", "low or high", Risk::parse)?.unwrap_or(Risk::High),
+            };
+            x.done()?;
+            if actions.insert(id.clone(), a).is_some() {
+                return fail(file, format!("the action `{id}` is defined twice"));
+            }
+        }
         let mut pol = top.sub("policy")?;
         let proposal_globs = globs(pol.list("proposal_globs")?);
         let attest_globs = globs(pol.list("attest_globs")?);
@@ -513,6 +556,10 @@ impl Config {
         let pack_updates_path = folder(pol.text("pack_updates_path")?)?;
         let schema_migrations_path = folder(pol.text("schema_migrations_path")?)?;
         let transfers_path = folder(pol.text("transfers_path")?)?;
+        let requests_path = folder(pol.text("requests_path")?)?;
+        if let Some(p) = requests_path.as_ref().filter(|p| !proposal_globs.iter().any(|g| glob_match(g, &format!("{p}/a.md")))) {
+            return fail(file, format!("`policy.requests_path` is `{p}`, which must be inside one of the `proposal_globs`"));
+        }
         let max_waiting_proposals = pol.num("max_waiting_proposals")?.unwrap_or(20).min(100_000) as usize;
         let public_links = match pol.get("public_links") {
             None => false,
@@ -538,6 +585,8 @@ impl Config {
             proposal_globs,
             attest_globs,
             max_waiting_proposals,
+            requests_path,
+            actions,
             pack_updates_path,
             schema_migrations_path,
             transfers_path,
