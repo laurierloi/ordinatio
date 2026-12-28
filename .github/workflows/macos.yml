@@ -1,0 +1,33 @@
+# Runs only by hand, because nobody uses `ord` on macOS for now:
+#   Actions > macos > Run workflow
+name: macos
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      # The linker looks for libraries where Homebrew puts them.
+      - run: |
+          brew install openssl@3 zstd libpq rclone
+          echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib:$(brew --prefix libpq)/lib:$(brew --prefix)/lib" >> "$GITHUB_ENV"
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --release --no-fail-fast
+        env:
+          ORD_TEST_RCLONE: 1
+  # One `ord` that needs nothing installed (NFR-03).
+  self-contained:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: brew install openssl@3 zstd
+      - run: deploy/self-contained.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ord-macos-latest
+          path: dist/

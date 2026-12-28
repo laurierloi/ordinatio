@@ -6,8 +6,8 @@ handling and a graph behind them. It implements the design specification
 
 > **Early software: expect bugs, and keep a backup of your notes.** Please report what you find.
 >
-> - GitHub runs the tests on Linux, macOS and Windows, but nobody has used `ord` on a real Windows
->   computer yet, and the team server is not tested there.
+> - GitHub runs the tests on Linux and Windows, but nobody has used `ord` on a real Windows
+>   computer yet, and the team server is not tested there. On macOS they run only by hand.
 > - Syncing with the real Google Drive or Dropbox was never tested, only with stand-ins.
 > - Do not put the team server on the internet yet. Nobody outside the project has reviewed its
 >   sign-in, token and access code.
@@ -32,8 +32,8 @@ Needs a recent stable Rust and a few system libraries. On Debian and Ubuntu:
 Nothing is downloaded during the build.
 
 `deploy/self-contained.sh` builds an `ord` that needs none of these libraries where it runs.
-GitHub builds one for Linux, macOS and Windows with every change; see the artifacts of the
-latest run of `ci`.
+GitHub builds one for Linux and Windows with every change; see the artifacts of the latest run
+of `ci`. For macOS, start the workflow `macos` by hand.
 
     cargo build --release -p ordinatio-cli
     cp -r examples/scriptorium-personal ~/my-scriptorium      # then edit identities/ and domains/
