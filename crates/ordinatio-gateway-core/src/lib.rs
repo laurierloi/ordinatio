@@ -7,7 +7,7 @@ use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_core::nfc::nfc_lower;
 use ordinatio_core::sha256::sha256_hex;
 use ordinatio_core::*;
-use ordinatio_parser::ignore::{Ignore, conflict_name};
+use ordinatio_parser::ignore::{Ignore, conflict_name, is_settings_path};
 use ordinatio_parser::peek_uri;
 use ordinatio_protocol::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -284,7 +284,8 @@ impl<C: ControlPlane, W: Workspace> GatewayCore<'_, C, W> {
         let known: BTreeMap<String, usize> = self.state.files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
         let mut fresh: Vec<&String> = Vec::new();
         for (path, sha) in &disk {
-            if is_generated_root(path) || self.ignore.matches(path) {
+            // Settings are local: a folder neither gets them from the Scriptorium nor adds any.
+            if is_generated_root(path) || self.ignore.matches(path) || is_settings_path(path) {
                 continue;
             }
             let Some(&i) = known.get(path) else {

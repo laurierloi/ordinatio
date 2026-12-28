@@ -153,6 +153,13 @@ untouched and reported. Headings are recognized in the `#` style only.
   records who took it. A program that decides on requests of low risk could use both, but there is none, and `ord approve`
   refuses everyone who is not a person.
 - **Requests are at `policy.requests_path`**, which `proposal_globs` must cover.
+- **A person sees the result before they approve:** the text as it would be stored, the text it replaces, and who can
+  read each document now. A restored text is of high risk unless the document is private, since it gets today's readers.
+- **Only Markdown can be accepted into another document** (`--into`).
+- **Names that start with a dot are settings.** `.claude/settings.json` can start programs, and so can many others, so
+  there is no list of them. A mounted folder never holds such a file from the Scriptorium, whoever stored it, and one that a program
+  makes there stays local. Elsewhere, only a person can store one. Other names that programs follow by themselves, such as
+  `CLAUDE.md`, belong in `attest_globs`.
 - **`read_only` and `writable`** in `identities/` limit what a principal changes. They belong to the principal and not to
   the slice, since an agent could mount another slice. Proposals stay possible.
 - **Trust follows the source.** What an agent derives from a document is trusted no more than that
@@ -178,8 +185,8 @@ untouched and reported. Headings are recognized in the `#` style only.
 - **`ord` starts programs with a clean environment:** an agent, an action or a validator gets a few harmless
   variables such as `PATH`, and what `--env <NAME>` or `env = […]` names. This keeps secrets out of
   its variables. It is not a sandbox: the program can still read your files.
-- **`ord dream` starts Claude Code without your own settings and connectors**, and passes on only its
-  sign-in variables.
+- **`ord dream` starts Claude Code without your own settings and connectors**, and without any from the folder. It
+  passes on only its sign-in variables.
 - **`deploy/agent/run.sh` is the wall.** The container holds one mounted slice. It has no `ord`, no sign-in and
   no network. The hosts that you allow, by name, are reached through a proxy at the other end of a socket file,
   because every Docker network would also lead to your own computer. Pushing happens outside,

@@ -115,7 +115,7 @@ impl<B: Backend> Engine<B> {
 
     /// The shares of a document. Visibility and grants from before shares were recorded
     /// count as direct shares, so that they can be revoked one by one as well.
-    fn shares_now(&self, ctx: &CallerContext, d: &Document) -> StoreResult<Vec<Share>> {
+    pub(crate) fn shares_now(&self, ctx: &CallerContext, d: &Document) -> StoreResult<Vec<Share>> {
         let mut out = self.store.share_state(ctx, &d.uri)?;
         let (visibility, known) = Share::effect(&out);
         let old = |with, id: &str, can_write| Share {

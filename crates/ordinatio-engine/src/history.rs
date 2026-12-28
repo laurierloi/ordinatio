@@ -90,6 +90,23 @@ impl<B: Backend> Engine<B> {
         Ok(History { path: views::full_path(&d), uri: d.uri, deleted_at: d.deleted_at, versions })
     }
 
+    /// What a document says once an older version is brought back.
+    pub(crate) fn restored_text(&self, ctx: &CallerContext, d: &Document, version: Option<&str>) -> CpResult<Vec<u8>> {
+        // Checks that the version exists and that the caller may see it.
+        self.old_text_for(ctx, d, version.unwrap_or(&d.current_version_id))?;
+        let stored = |v: &str| self.version_text(ctx, d, v)?.ok_or_else(|| store_error(StoreError::NotFound));
+        let mut text = stored(version.unwrap_or(&d.current_version_id))?;
+        if self.is_markdown(&d.path) {
+            // The old text says how far it is trusted. Who may see and use the document, and
+            // whether it still holds, was decided since, so that stays.
+            const DECIDED: [&str; 5] = ["type", "model_policy", "no_dream", "status", "superseded_by"];
+            let keep = |k: &str| k != "source_trust" && (IDENTITY.contains(&k) || DECIDED.contains(&k));
+            let now = stored(&d.current_version_id)?;
+            text = merge_text(&String::from_utf8_lossy(&now), &String::from_utf8_lossy(&text), keep).into_bytes();
+        }
+        Ok(text)
+    }
+
     /// Brings back a deleted document, or the text of an older version, as a new version.
     /// Address, place, owner and access stay as they are now.
     pub fn restore(&self, ctx: &CallerContext, what: &str, version: Option<&str>) -> CpResult<CommitResponse> {
@@ -114,18 +131,7 @@ impl<B: Backend> Engine<B> {
                 format!("Move or rename the other file and store that. Then run: ord restore {}", d.uri),
             ));
         }
-        // Checks that the version exists and that the caller may see it.
-        self.old_text_for(ctx, &d, version.unwrap_or(&d.current_version_id))?;
-        let stored = |v: &str| self.version_text(ctx, &d, v)?.ok_or_else(|| store_error(StoreError::NotFound));
-        let mut text = stored(version.unwrap_or(&d.current_version_id))?;
-        if self.is_markdown(&d.path) {
-            // The old text says how far it is trusted. Who may see and use the document, and
-            // whether it still holds, was decided since, so that stays.
-            const DECIDED: [&str; 5] = ["type", "model_policy", "no_dream", "status", "superseded_by"];
-            let keep = |k: &str| k != "source_trust" && (IDENTITY.contains(&k) || DECIDED.contains(&k));
-            let now = stored(&d.current_version_id)?;
-            text = merge_text(&String::from_utf8_lossy(&now), &String::from_utf8_lossy(&text), keep).into_bytes();
-        }
+        let text = self.restored_text(ctx, &d, version)?;
         let opts = SaveOptions { target: Some(d.uri.clone()), mime_type: d.mime_type.clone(), ..Default::default() };
         Ok(self.save(ctx, &d.domain, shown, &text, Some(&d.current_version_id), opts)?.response)
     }

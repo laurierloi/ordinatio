@@ -86,7 +86,9 @@ impl<B: Backend> Engine<B> {
         let s = self.slice(&q.slice_id)?;
         let now = self.now();
         let seq = self.store.latest_seq().map_err(store_error)?;
-        let (docs, truncated) = self.slice_documents(ctx, &q.slice_id, q.budget.as_ref())?;
+        let (mut docs, truncated) = self.slice_documents(ctx, &q.slice_id, q.budget.as_ref())?;
+        // Whoever works in the folder starts programs there, so it holds no settings for them.
+        docs.retain(|d| !ordinatio_parser::ignore::is_settings_path(&d.path));
         let prefixed = match s.layout {
             Layout::Flat => false,
             Layout::DomainPrefixed => true,

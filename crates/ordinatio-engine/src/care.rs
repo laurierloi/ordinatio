@@ -113,6 +113,25 @@ impl<B: Backend> Engine<B> {
         .map_err(store_error)
     }
 
+    /// What a document says once a proposal is accepted into it.
+    pub(crate) fn accepted_text(&self, p: &Document, d: &Document, attest: bool) -> CpResult<Vec<u8>> {
+        if !self.is_markdown(&p.path) || !self.is_markdown(&d.path) {
+            return Err(unprocessable(
+                "NotMarkdown",
+                "The proposal was not accepted.",
+                format!("Only Markdown can be accepted into another document, and here it is `{}` and `{}`.", p.path, d.path),
+                "Replace the file yourself",
+            ));
+        }
+        let (new, old) = (self.stored(&p.blob_sha256)?, self.stored(&d.blob_sha256)?);
+        // Content fields come from the proposal, identity fields from the document.
+        let text = merge_text(&old, &new, |k| IDENTITY.contains(&k) || k == "type");
+        // The text is now the proposal's, so the document is no more trusted than that.
+        let trust = if attest { SourceTrust::HumanAuthored } else { SourceTrust::combine([d.source_trust, p.source_trust]) };
+        set_fields(text.as_bytes(), &[("derived_from", None), ("replaces", None), ("source_trust", Some(trust.to_string()))])
+            .map_err(|e| ControlPlaneError::unprocessable(e.payload(&d.path)))
+    }
+
     /// Replaces a document's text with that of a proposal, and removes the proposal.
     /// Address, owner and access of the document stay as they are. With `version`, only that
     /// version of the proposal is accepted.
@@ -142,13 +161,7 @@ impl<B: Backend> Engine<B> {
                 format!("ord promote {} --to working --derived", p.uri),
             ));
         }
-        let (new, old) = (self.stored(&p.blob_sha256)?, self.stored(&d.blob_sha256)?);
-        // Content fields come from the proposal, identity fields from the document.
-        let text = merge_text(&old, &new, |k| IDENTITY.contains(&k) || k == "type");
-        // The text is now the proposal's, so the document is no more trusted than that.
-        let trust = if attest { SourceTrust::HumanAuthored } else { SourceTrust::combine([d.source_trust, p.source_trust]) };
-        let text = set_fields(text.as_bytes(), &[("derived_from", None), ("replaces", None), ("source_trust", Some(trust.to_string()))])
-            .map_err(|e| ControlPlaneError::unprocessable(e.payload(&d.path)))?;
+        let text = self.accepted_text(&p, &d, attest)?;
         let shown = d.display_path.clone().unwrap_or_else(|| d.path.clone());
         let r = self.save(ctx, &d.domain, &shown, &text, Some(&d.current_version_id), SaveOptions::default())?;
         if attest && p.source_trust != SourceTrust::HumanAuthored {

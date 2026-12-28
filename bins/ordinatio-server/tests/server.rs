@@ -523,6 +523,11 @@ fn scheduled_runs_and_exports() {
     let bad =
         |c: &[&str]| other.post("/v1/requests", &obj(vec![("why", s("x")), ("command", c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>().to_json())]));
     assert!(bad(&["pin", "work/none.md"]).is_err() && bad(&["sync", "x"]).is_err() && bad(&["pin", "work/pinned.md", "--x"]).is_err());
+    let key = ["ghp_", &"a1B2c3D4e5F6".repeat(3)].concat();
+    let secret = obj(vec![("why", s(&key)), ("command", vec!["pin", "work/pinned.md"].into_iter().map(str::to_owned).collect::<Vec<_>>().to_json())]);
+    for _ in 0..3 {
+        assert_ne!(other.post("/v1/requests", &secret).unwrap_err().error.code, "ProposalLimit");
+    }
     ask().unwrap();
     ask().unwrap();
     assert_eq!(ask().unwrap_err().error.code, "ProposalLimit");

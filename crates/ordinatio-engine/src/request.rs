@@ -28,7 +28,7 @@ json_struct! {
         /// `low` or `high`.
         pub risk: String,
         pub risk_why: String,
-        /// Where the documents are that it names.
+        /// Where the documents are that it touches, and who can read them now.
         pub about: Vec<String>,
         /// Why the agent asks, in its own words.
         pub reason: String,
@@ -179,7 +179,11 @@ impl<B: Backend> Engine<B> {
                     if let Some((n, _)) = options(&args)?.iter().find(|(n, _)| !["--into", "--version", "--attest-trust"].contains(n)) {
                         return Err(refused(format!("`{n}` does nothing together with `--into`.")));
                     }
-                    let u = self.find(ctx, &into)?.uri.to_string();
+                    let to = self.find(ctx, &into)?;
+                    if !self.is_markdown(&d.path) || !self.is_markdown(&to.path) {
+                        return Err(refused("Only Markdown can be accepted into another document."));
+                    }
+                    let u = to.uri.to_string();
                     // No value starts with two dashes, so this is the option itself.
                     for i in 2..args.len() {
                         if args[i] == "--into" {
@@ -283,22 +287,49 @@ impl<B: Backend> Engine<B> {
         Ok(out)
     }
 
+    /// Who can read a document now, in words.
+    fn readers(&self, ctx: &CallerContext, d: &Document) -> CpResult<String> {
+        let who = Share::labels(&self.shares_now(ctx, d).map_err(store_error)?);
+        Ok(match d.visibility {
+            _ if !who.is_empty() => who.join(", "),
+            Visibility::Shared => "everyone".into(),
+            _ if d.owner_agents_allowed => format!("{} and their own agents", d.owner_id),
+            _ => format!("nobody but {}", d.owner_id),
+        })
+    }
+
     /// The text of a document for someone who decides about it. All of it, or an error.
-    fn whole_text(&self, ctx: &CallerContext, d: &Document, version: Option<&str>) -> CpResult<String> {
-        let bytes = match version {
-            Some(v) => self.old_text_for(ctx, d, v)?,
-            None => {
-                let (b, partly) = self.text_for(ctx, d, &d.blob_sha256)?;
-                if partly {
-                    return Err(denied(&Denial::RawTextRequired));
-                }
-                b
-            }
+    fn whole_text(&self, ctx: &CallerContext, d: &Document) -> CpResult<Vec<u8>> {
+        let (b, partly) = self.text_for(ctx, d, &d.blob_sha256)?;
+        if partly { Err(denied(&Denial::RawTextRequired)) } else { Ok(b) }
+    }
+
+    /// What a command would leave behind, and the text that this replaces. Each document in
+    /// `touched` is in one of the two.
+    fn outcome(&self, ctx: &CallerContext, args: &[String], touched: &[Document]) -> CpResult<(Option<String>, Option<String>)> {
+        let show = |b: Vec<u8>| {
+            String::from_utf8(b).map_or_else(
+                |e| format!("This is not a text, so it cannot be shown here ({} bytes). Look at it before you decide.", e.as_bytes().len()),
+                |t| reveal(&t),
+            )
         };
-        Ok(String::from_utf8(bytes).map_or_else(
-            |e| format!("This is not a text, so it cannot be shown here ({} bytes). Look at it before you decide.", e.as_bytes().len()),
-            |t| reveal(&t),
-        ))
+        let Some((first, rest)) = touched.split_first() else { return Ok((None, None)) };
+        let now = self.whole_text(ctx, first)?;
+        if option(args, "--into").is_some() {
+            let [d] = rest else { return Err(refused("It is about more than these two documents.")) };
+            let old = self.whole_text(ctx, d)?;
+            return Ok((Some(show(self.accepted_text(first, d, option(args, "--attest-trust").is_some())?)), Some(show(old))));
+        }
+        let new = if args[0] == "restore" { self.restored_text(ctx, first, option(args, "--version"))? } else { now.clone() };
+        if rest.is_empty() {
+            let replaces = (args[0] == "restore" && first.deleted_at.is_none()).then(|| show(now));
+            return Ok((Some(show(new)), replaces));
+        }
+        let mut all = format!("== {}\n{}\n", reveal(&views::full_path(first)), show(new));
+        for d in rest {
+            all.push_str(&format!("== {}\n{}\n", reveal(&views::full_path(d)), show(self.whole_text(ctx, d)?)));
+        }
+        Ok((Some(all), None))
     }
 
     /// The configuration decides about its own actions. About the commands of `ord`, this does.
@@ -320,6 +351,13 @@ impl<B: Backend> Engine<B> {
             "promote" if option(args, "--to") == Some(Tier::Canonical.as_str()) => (Risk::High, "Others rely on accepted documents"),
             "promote" if option(args, "--into").is_some() => (Risk::High, "It replaces the text of a document. `ord restore` brings the old one back"),
             "promote" | "restore" if steers() => (Risk::High, "Others follow this text"),
+            "restore"
+                if self
+                    .find_any(ctx, &args[1])
+                    .is_ok_and(|d| d.visibility != Visibility::Private || self.shares_now(ctx, &d).map_or(true, |s| !s.is_empty())) =>
+            {
+                (Risk::High, "Whoever can read the document now will also read this text")
+            }
             "promote" | "restore" | "hold" | "pin" | "unshare" => (Risk::Low, "Another command can take it back"),
             _ => (Risk::High, "It is not known what this does"),
         };
@@ -377,6 +415,12 @@ impl<B: Backend> Engine<B> {
         }
         let tail = id.to_string().to_ascii_lowercase();
         let path = format!("{folder}/{}-{}.md", args[0], &tail[tail.len() - 10..]);
+        // `save` checks the same again. Here, a refusal costs nothing.
+        if let Some(e) = self.check(ctx, &domain, &path, text.as_bytes(), None).errors.into_iter().next() {
+            return Err(ControlPlaneError::unprocessable(e));
+        }
+        self.refuse_rejected(ctx, text.as_bytes())?;
+        self.room_for_proposal(ctx)?;
         before(&format!("{domain}/{path}"))?;
         let r = self.save(ctx, &domain, &path, text.as_bytes(), None, SaveOptions { minted: Some(id), ..Default::default() })?.response;
         Ok((format!("{domain}/{path}"), r))
@@ -413,7 +457,7 @@ impl<B: Backend> Engine<B> {
         let (risk, risk_why) = if known { self.risk(ctx, &command) } else { (Risk::High, "It is not a command that can be asked for".into()) };
         // Whoever decides must be able to see all of it. If any of it changes, they look again.
         let mut version_id = d.current_version_id.clone();
-        let (mut about, mut texts) = (Vec::new(), Vec::new());
+        let (mut about, mut text, mut replaces) = (Vec::new(), None, None);
         let mut wrong = |e: ControlPlaneError| {
             if problem.is_none() {
                 problem = Some(*e.error);
@@ -421,19 +465,19 @@ impl<B: Backend> Engine<B> {
         };
         // Whoever asks knows what they asked for, and hears nothing more about it here.
         if known && ctx.kind == PrincipalKind::Human {
-            let into = option(&command, "--into").is_some();
-            let old = option(&command, "--version").filter(|_| command[0] == "restore");
             let touched = self.touched(ctx, &command).unwrap_or_else(|e| {
                 wrong(e);
                 vec![]
             });
-            for (i, d) in touched.iter().enumerate() {
-                about.push(reveal(&views::full_path(d)));
-                version_id.push_str(&format!(".{}", &d.current_version_id[d.current_version_id.len().saturating_sub(8)..]));
-                match self.whole_text(ctx, d, old.filter(|_| i == 0)) {
-                    Ok(t) => texts.push(t),
-                    Err(e) => wrong(e),
-                }
+            for d in &touched {
+                let who = self.readers(ctx, d)?;
+                let seen = sha256::sha256_hex(who.as_bytes());
+                about.push(format!("{} (read by {who})", reveal(&views::full_path(d))));
+                version_id.push_str(&format!(".{}{}", &d.current_version_id[d.current_version_id.len().saturating_sub(8)..], &seen[..8]));
+            }
+            match self.outcome(ctx, &command, &touched) {
+                Ok(x) => (text, replaces) = x,
+                Err(e) => wrong(e),
             }
             if let Some(a) = command.get(1).filter(|_| command[0] == "action").and_then(|a| self.cfg.actions.get(a)) {
                 version_id.push_str(&format!(".{}", &a.run.sha256[..8]));
@@ -444,12 +488,7 @@ impl<B: Backend> Engine<B> {
             {
                 wrong(e);
             }
-            // With `--into`, the second text is the one that is replaced.
-            if !into && texts.len() > 1 {
-                texts = vec![about.iter().zip(&texts).map(|(p, t)| format!("== {p}\n{t}\n")).collect()];
-            }
         }
-        let mut texts = texts.into_iter();
         // The first version says who asked. A later one could have been saved by someone else.
         let by = self.store.versions(ctx, &d.uri).map_err(store_error)?.into_iter().find(|v| v.version_id == d.current_version_id);
         Ok(RequestView {
@@ -457,8 +496,8 @@ impl<B: Backend> Engine<B> {
             version_id,
             path: views::full_path(d),
             by: by.map_or_else(|| d.owner_id.clone(), |v| v.author_id),
-            text: texts.next(),
-            replaces: texts.next(),
+            text,
+            replaces,
             about,
             risk: risk.to_string(),
             risk_why,

@@ -15,6 +15,12 @@ pub fn is_generated(path: &str) -> bool {
         || name == ".ordignore"
 }
 
+/// Names that start with a dot hold settings that programs load by themselves, and some of
+/// those settings start other programs. There are too many to list, so all of them count.
+pub fn is_settings_path(path: &str) -> bool {
+    path.split('/').any(|s| s.starts_with('.'))
+}
+
 /// Editor and system files, always ignored.
 const BUILT_IN: &[&str] = &[
     ".obsidian/",

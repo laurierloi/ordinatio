@@ -275,10 +275,85 @@ fn only_people_write_instruction_files() {
         fs::remove_file(l.0.join("m").join(p)).unwrap();
         l.ok(&["push", "m"]);
     }
+    // Such a file can name programs to start.
+    assert!(l.agent("opencode.json", "{}\n").1.contains("opencode.json"));
+    assert!(!l.exists("sync/files/work/opencode.json"));
+    fs::remove_file(l.0.join("m/opencode.json")).unwrap();
     l.write("sync/files/work/CLAUDE.md", "---\nvisibility: shared\nmodel_policy: local_only\n---\nUse tabs.\n");
     l.ok(&["sync"]);
     l.ok(&["push", "m"]);
     assert!(l.read("m/CLAUDE.md").contains("Use tabs"));
+}
+
+#[test]
+fn a_mounted_folder_holds_no_settings_from_others() {
+    let l = Lab::new("").start();
+    let all = [".claude/settings.json", ".claude/skills/x/SKILL.md", ".mcp.json", "project/a/.claude/agents/a.md"];
+    // What a program keeps in the folder stays there, and nobody else gets it.
+    for p in all {
+        let (c, t) = l.agent(p, "{}\n");
+        assert!(c == 0 && !l.exists(&format!("sync/files/work/{p}")), "{p}\n{t}");
+        assert_eq!(l.read(&format!("m/{p}")), "{}\n");
+        fs::remove_file(l.0.join("m").join(p)).unwrap();
+    }
+    // It does not matter who stored one.
+    let all = [all[1], all[3]];
+    for p in all {
+        l.write(&format!("sync/files/work/{p}"), "---\nvisibility: shared\n---\nHello.\n");
+    }
+    l.write("sync/files/work/note.md", "---\nvisibility: shared\n---\nHello.\n");
+    l.ok(&["sync"]);
+    l.ok(&["log", "work/.claude/skills/x/SKILL.md"]);
+    l.ok(&["push", "m"]);
+    assert!(l.exists("m/note.md"));
+    for p in all {
+        assert!(!l.exists(&format!("m/{p}")), "{p}");
+        assert!(l.exists(&format!("sync/files/work/{p}")), "{p}");
+    }
+    // An agent cannot put one there by another way.
+    l.agent("inbox/proposals/brief.md", RULE);
+    let r = l.ask(&["promote", PROPOSAL, "--to", "working", "--path", ".claude/rules/x.md"]);
+    assert!(l.shown(&r).0.contains("Risk      high"));
+}
+
+#[test]
+fn whoever_approves_sees_the_result_and_its_readers() {
+    let l = Lab::new("").start();
+    let f = "sync/files/work/project/plan.md";
+    l.write(f, "---\nvisibility: private\nowner_agents_allowed: true\n---\nOld secret plan.\n");
+    l.ok(&["sync"]);
+    let old = l.ok(&["log", "work/project/plan.md"]).split_whitespace().find(|w| w.len() == 26).unwrap().to_owned();
+    l.write(f, &l.read(f).replace("Old secret plan.", "Public plan."));
+    l.ok(&["sync"]);
+    let ask = || l.ask(&["restore", "work/project/plan.md", "--version", &old]);
+    let (t, version) = l.shown(&ask());
+    assert!(t.contains("read by user:me and their own agents") && t.contains("Risk      low"), "{t}");
+    let r = ask();
+    // One other reader is enough.
+    l.ok(&["share", "work/project/plan.md", "--with", "agent:helper"]);
+    let t = l.shown(&r).0;
+    assert!(t.contains("read by agent:helper") && t.contains("Risk      high: Whoever can read"), "{t}");
+    l.ok(&["share", "work/project/plan.md"]);
+    // The readers are part of what was shown.
+    l.no(&["approve", &r, "--version", &version], "");
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("read by everyone") && t.contains("Risk      high: Whoever can read"), "{t}");
+    assert!(t.contains("Old secret plan.") && t.contains("Public plan.") && !t.contains("+visibility: private"), "{t}");
+    l.ok(&["approve", &r, "--version", &version]);
+    assert!(l.read(f).contains("Old secret plan."));
+}
+
+#[test]
+fn only_markdown_is_accepted_into_a_document() {
+    let l = Lab::new("").start();
+    l.write("sync/files/work/project/plan.md", "---\nvisibility: shared\n---\nThe plan.\n");
+    l.write("sync/files/work/inbox/proposals/t.csv.meta.yaml", "title: T\ndescription: numbers\nvisibility: shared\n");
+    l.write("sync/files/work/inbox/proposals/t.csv", "a,b\n1,2\n");
+    l.ok(&["sync"]);
+    let a = ["promote", "work/inbox/proposals/t.csv", "--into", "work/project/plan.md"];
+    l.no(&[&["request", "Why", "--as", "agent:helper", "--"], &a[..]].concat(), "Only Markdown");
+    l.no(&a, "Only Markdown");
+    assert!(l.read("sync/files/work/project/plan.md").contains("The plan."));
 }
 
 #[test]

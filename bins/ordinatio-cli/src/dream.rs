@@ -210,7 +210,8 @@ fn choose<'a>(roles: &'a BTreeMap<String, RoleConfig>, name: Option<&str>) -> Re
 fn claude(proposals: &[String], with: &[PathBuf]) -> Vec<String> {
     let may: Vec<String> = proposals.iter().map(|g| format!("Edit(**/{g})")).chain(["Bash(ord new:*)".into(), "Bash(ord lint:*)".into()]).collect();
     // The person's own settings can allow more, and their connectors reach mail and files.
-    let own = ["--strict-mcp-config", "--setting-sources", "project"].map(String::from);
+    // Settings in the folder could start programs, so none are read from there either.
+    let own = ["--strict-mcp-config", "--setting-sources", ""].map(String::from);
     let mut c: Vec<String> = vec!["claude".into(), "-p".into()];
     c.extend(own);
     c.extend(["--allowedTools".into(), may.join(",")]);
