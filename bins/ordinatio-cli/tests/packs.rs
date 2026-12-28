@@ -387,8 +387,6 @@ fn kept(t: &str) -> PathBuf {
 #[cfg(unix)]
 fn one_command_dreams_as_the_role_says() {
     let l = Lab::new();
-    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/scriptorium-base/seed/team/skills/dreaming/SKILL.md");
-    l.write(&format!("{UPSTREAM}/dreaming/SKILL.md"), &fs::read_to_string(real).unwrap());
     let role = l.read(ROLE).replace("max_proposals: 5", "max_proposals: 2") + "focus: Look at the walrus.\n";
     l.write(ROLE, &role);
     l.ok(&["pack", "update", "--config", "examples/team"]);
@@ -406,7 +404,7 @@ fn one_command_dreams_as_the_role_says() {
     assert!(c == 0 && t.contains("dream     dreams/a.md"), "{t}");
     assert!(l.read("sync/files/team/dreams/a.md").contains("agent:dreamer"));
     let task = l.read("task");
-    for want in ["Follow skills/dreaming/SKILL.md", "at most 2 dreams", "Look at the walrus.", "/code. Change nothing there"] {
+    for want in ["with the template `dream`", "at most 2 dreams", "Look at the walrus.", "/code. Change nothing there"] {
         assert!(task.contains(want), "{want}\n{task}");
     }
 
@@ -441,8 +439,10 @@ fn dreaming_explains_what_is_missing() {
     fails(&["dream", "nobody", "--", "true"], "no role called `nobody`");
     fails(&["dream", "--with", "nowhere", "--", "true"], "`nowhere` is not a folder");
     fails(&["dream", "--as", "agent:dreamer", "--", "true"], "Only a person can start it");
-    fails(&["dream", "curator", "--", "true"], "names no guide");
-    // The starter skills of this test have none about dreaming.
+    fails(&["dream", "curator", "--", "true"], "has no prompt and no guide");
+    // A guide is optional, but one that is named has to be there.
+    l.write(ROLE, &(l.read(ROLE) + "guide: skills/dreaming/SKILL.md\n"));
+    l.ok(&["pack", "update", "--config", "examples/team"]);
     fails(&["dream", "--", "true"], "It gets no `skills/dreaming/SKILL.md`");
     // The dreamer of the example may read what must stay on this computer.
     fails(&["dream"], "Claude Code was not started");
