@@ -386,10 +386,15 @@ fn init(raw: &[String]) -> Out {
         None => storage::Remote::load(&inst.data)?,
     };
     let r = storage::take_in(&e, &ctx, remote.as_ref()).map_err(storage::init_again)?;
-    let seeded = if r.waiting.is_empty() { e.seed(&ctx).map_err(cp)? } else { vec![] };
+    // Starter documents are rules and skills. Who may not release those leaves missing ones to someone who may.
+    let may_seed = ctx.capabilities.contains(&Capability::DocPromoteCanonical);
+    let seeded = if r.waiting.is_empty() && may_seed { e.seed(&ctx).map_err(cp)? } else { vec![] };
     let mut text = format!("Instance `{}` is ready in {}\nYou are {} on {}\n", inst.id, inst.settings.sync_dir, inst.settings.principal, inst.settings.machine);
     if !seeded.is_empty() {
         text.push_str(&format!("Added {} starter documents\n", seeded.len()));
+    }
+    if !may_seed {
+        text.push_str("If starter documents are missing, a person can add them with `ord apply`\n");
     }
     if let Some(r) = &remote {
         text.push_str(&format!("It is exchanged with {}\n", r.remote));
