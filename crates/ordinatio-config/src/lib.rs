@@ -1021,6 +1021,11 @@ fn role(file: &str, v: &Value) -> Res<RoleConfig> {
         focus: t.text("focus")?,
     };
     t.done()?;
+    for (key, text) in [("prompt", &r.prompt), ("guide", &r.guide)] {
+        if text.as_ref().is_some_and(|x| x.trim().is_empty()) {
+            return fail(file, format!("`{key}` is empty"));
+        }
+    }
     Ok(r)
 }
 

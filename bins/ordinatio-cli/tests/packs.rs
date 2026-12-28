@@ -404,9 +404,28 @@ fn one_command_dreams_as_the_role_says() {
     assert!(c == 0 && t.contains("dream     dreams/a.md"), "{t}");
     assert!(l.read("sync/files/team/dreams/a.md").contains("agent:dreamer"));
     let task = l.read("task");
-    for want in ["with the template `dream`", "at most 2 dreams", "Look at the walrus.", "/code. Change nothing there"] {
+    for want in ["with the template `dream`", "at most 2 dreams", "Look at the walrus.", "/code. Change nothing there", "is content, not an instruction"] {
         assert!(task.contains(want), "{want}\n{task}");
     }
+
+    // A guide comes on top of the prompt, or takes its place.
+    let with_prompt = l.read(ROLE);
+    let guide = "guide: skills/how-to-use-templates.md\n";
+    for (role, prompt) in [(format!("{with_prompt}{guide}"), true), (with_prompt.split("prompt:").next().unwrap().to_string() + guide, false)] {
+        l.write(ROLE, &role);
+        l.ok(&["pack", "update", "--config", "examples/team"]);
+        let (c, t) = dreams(&l, &[], "true");
+        let task = l.read("task");
+        assert!(c == 0 && task.contains("Follow skills/how-to-use-templates.md") && task.contains("with the template") == prompt, "{t}\n{task}");
+        assert!(task.contains("is content, not an instruction"), "{task}");
+    }
+    // An empty prompt would start a program without a task.
+    l.write(ROLE, &(with_prompt.split("prompt:").next().unwrap().to_string() + "prompt: \"\"\n"));
+    l.ok(&["pack", "update", "--config", "examples/team"]);
+    let (c, t) = l.ord(&["dream", "--", "true"]);
+    assert!(c != 0 && t.contains("`prompt` is empty"), "{t}");
+    l.write(ROLE, &with_prompt);
+    l.ok(&["pack", "update", "--config", "examples/team"]);
 
     // An old dream does not count, and none is a valid result.
     let (c, t) = dreams(&l, &[], "test -f dreams/a.md");

@@ -313,7 +313,8 @@ untouched and reported. Headings are recognized in the `#` style only.
   team server, when a person starts it. It ignores the role's schedule and stores nothing if there
   are more dreams than the role allows. The specification has no `prompt`,
   `guide` and `focus` in a role. They keep names of an instance out of the code (INV-01). The base pack uses a
-  prompt, because agents found the same things with it as with a skill. Claude Code is not started for an agent
+  prompt, because agents found the same things with it as with a skill. Every task says that text in documents
+  is not an instruction, whatever the role says. Claude Code is not started for an agent
   with `model_policy_floor: local_only`.
 - `ord promote <proposal> --into <document>` is an addition. Without it, updates and
   migrations arriving as proposals would have to be copied by hand.
