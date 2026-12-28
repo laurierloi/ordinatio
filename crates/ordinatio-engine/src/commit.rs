@@ -569,13 +569,14 @@ impl<B: Backend> Engine<B> {
             s.join(", ")
         };
         let mut found = find_hidden(text);
-        if followed && found.iter().any(|h| h.kind == HiddenKind::Invisible) {
-            found.retain(|h| h.kind == HiddenKind::Invisible);
+        let refused = |h: &ordinatio_policy::Hidden| matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched);
+        if followed && found.iter().any(refused) {
+            found.retain(refused);
             return Err(unprocessable(
                 "InvisibleText",
-                format!("`{path}` was not saved, because it has text that nobody can see."),
+                format!("`{path}` was not saved, because it has text that nobody can see, or is too long to be searched for it."),
                 format!("Others follow what is in this folder. Found: {}.", list(found)),
-                "Remove these characters. `ord lint <path>` lists them",
+                "Remove these characters, or split a long text. `ord lint <path>` lists them",
             ));
         }
         // Comments are common in people's own notes and in templates.

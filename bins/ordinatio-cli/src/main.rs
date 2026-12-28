@@ -1211,9 +1211,23 @@ fn left_behind(root: &Path, state: &MountState) -> Vec<String> {
 fn remove_folder(root: &Path, file: &StateFile, r: &Report, out: &mut Output) -> Result<(), Fail> {
     let state = file.load().ok_or_else(|| problem("NotMounted", "The mount state is gone.", "Its file was deleted.", "Mount the slice again"))?;
     let left = left_behind(root, &state);
-    if r.errors.is_empty() && r.conflicts.is_empty() && left.is_empty() {
-        fs::remove_dir_all(root).map_err(|e| io_problem("The folder cannot be removed.", e))?;
+    let kept = !(r.errors.is_empty() && r.conflicts.is_empty() && left.is_empty());
+    if let Json::Obj(o) = &mut out.json {
+        o.push(("folder_kept".into(), Json::Bool(kept)));
+        o.push(("not_sent".into(), strs(&left)));
+    }
+    if !kept {
+        // The mount is forgotten first. If only a part can be removed, a later push must not
+        // take the missing files for deleted ones.
         file.remove();
+        fs::remove_dir_all(root).map_err(|e| {
+            problem(
+                "NotRemoved",
+                format!("{} was removed only in part.", root.display()),
+                format!("Everything in it is stored, and it is no longer a mounted folder. The system says: {e}"),
+                "Delete what is left of it yourself",
+            )
+        })?;
     } else {
         list(&mut out.text, "not sent", &left);
         out.text.push_str(&format!("The folder {} was kept, because not everything in it was sent.\n", root.display()));

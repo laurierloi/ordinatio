@@ -195,6 +195,34 @@ fn nothing_is_lost_under_a_dot_name() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_folder_removed_in_part_deletes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = Lab::new("").start();
+    for n in ["n1", "n2", "n3", "zz/n4"] {
+        l.write(&format!("sync/files/work/{n}.md"), "Text.\n");
+    }
+    l.ok(&["sync"]);
+    l.ok(&["mount", "work", "p"]);
+    let mode = |m| fs::set_permissions(l.0.join("p/zz"), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    // Whoever may do everything can remove the folder after all, such as root in a container.
+    if fs::write(l.0.join("p/zz/try"), "x").is_ok() {
+        fs::remove_file(l.0.join("p/zz/try")).unwrap();
+        mode(0o755);
+        let t = l.ok(&["push", "p", "--remove", "--json"]);
+        assert!(!l.exists("p") && t.contains("\"folder_kept\":false"), "{t}");
+        return;
+    }
+    l.no(&["push", "p", "--remove"], "only in part");
+    mode(0o755);
+    l.no(&["push", "p"], "not a mounted slice");
+    for n in ["n1", "n2", "n3", "zz/n4"] {
+        assert!(l.exists(&format!("sync/files/work/{n}.md")), "{n}");
+    }
+}
+
+#[test]
 fn a_person_can_answer_for_an_image() {
     let l = Lab::new("").start();
     let png = b"\x89PNG\x00\xff";

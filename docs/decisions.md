@@ -147,7 +147,8 @@ untouched and reported. Headings are recognized in the `#` style only.
 - **Hidden text is shown, not judged.** Invisible characters are refused under `attest_globs`, and marked elsewhere.
   Joined emoji, flags, and the marks that Persian, Hebrew or Indian scripts need are let through, one at a time and only where
   they have an effect. Soft hyphens and rare variants of Chinese characters count as invisible too.
-  Comments and outside images give a warning, for the usual ways to write them; a renderer may know others. Whether a visible sentence is meant to mislead
+  Only the first 256 KB of a text are searched, so that nobody has to wait for the digest. A longer one is refused under
+  `attest_globs`, and marked elsewhere. Comments and outside images give a warning, for the usual ways to write them; a renderer may know others. Whether a visible sentence is meant to mislead
   an agent is for the reader to say.
 - **`policy.max_waiting_proposals`** (20) limits how many proposals of one agent wait at a time. `ord digest` shows
   at most five proposals of each agent.

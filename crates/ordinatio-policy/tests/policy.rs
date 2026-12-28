@@ -426,8 +426,11 @@ fn imported_documents_keep_their_limits() {
 /// An agent chooses the text, so none may take much longer than its length explains.
 #[test]
 fn searching_long_texts_stays_quick() {
-    let start = std::time::Instant::now();
-    for part in [
+    let marks = ('\0'..='\u{FFFF}').chain('\u{1F000}'..='\u{1FAFF}').chain('\u{E0000}'..='\u{E01FF}');
+    // One of each kind of character that the search treats in its own way.
+    let special = marks.filter(|c| ordinatio_policy::reveal(&format!("a{c}")) != format!("a{c}")).map(String::from).collect::<Vec<_>>();
+    assert!(special.iter().any(|c| c == "\u{200E}") && special.iter().any(|c| c == "\u{61C}"));
+    let mut parts: Vec<String> = [
         "[",
         "![",
         "]",
@@ -442,19 +445,29 @@ fn searching_long_texts_stays_quick() {
         "<!-- a -->",
         "&",
         "\\",
-        "\u{200B}",
-        "\u{200B}\n",
         "[//]:\n",
         "> - ",
         "\n",
-    ] {
-        let text = part.repeat(2_000_000 / part.len());
+        "\u{200E}\n",
+        "\u{200E}a",
+        "\u{5D0}\u{200E}",
+        "👩\u{200D}",
+    ]
+    .map(String::from)
+    .to_vec();
+    parts.extend(special);
+    let mut texts: Vec<String> = parts.iter().map(|p| p.repeat(200_000 / p.len())).collect();
+    texts.push("[".repeat(100_000) + &"]".repeat(100_000));
+    for text in texts {
+        let start = std::time::Instant::now();
         find_hidden(&text);
         ordinatio_policy::reveal(&text);
-        let nested = "[".repeat(500_000) + &"]".repeat(500_000);
-        find_hidden(&nested);
-        assert!(start.elapsed().as_secs() < 60, "{part:?} takes too long");
+        assert!(start.elapsed().as_secs() < 3, "{:?} takes too long", text.chars().take(5).collect::<String>());
     }
+    // And there is an end to it, which is told.
+    let long = "word ".repeat(100_000) + "\u{200B}";
+    assert_eq!(find_hidden(&long).iter().map(|h| h.kind).collect::<Vec<_>>(), [HiddenKind::Unsearched]);
+    assert!(ordinatio_policy::reveal(&long).ends_with("<U+200B>"));
 }
 
 #[test]

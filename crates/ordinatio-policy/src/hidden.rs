@@ -10,7 +10,13 @@ pub enum HiddenKind {
     Comment,
     /// An image from elsewhere. Showing it tells its server that, and what is in its address.
     OutsideImage,
+    /// The rest of a text that is too long to be searched.
+    Unsearched,
 }
+
+/// How much of a text is searched, in bytes. Whoever asks for a list must not have to wait
+/// because of what someone wrote.
+const SEARCHED: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hidden {
@@ -50,6 +56,9 @@ fn invisible(text: &str) -> Vec<(usize, char)> {
     for line in text.split_inclusive('\n') {
         let base = line.as_ptr() as usize - text.as_ptr() as usize;
         let (mut before, mut skip) = (None, 0);
+        let mark = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{61C}');
+        // Once for each line, since a line can be long and full of marks.
+        let has_rtl = line.chars().any(|c| is_rtl(c) && !mark(c));
         let mut it = line.char_indices().peekable();
         while let Some((i, c)) = it.next() {
             if let Some(f) = FLAGS.iter().find(|f| line[i..].starts_with(**f)) {
@@ -70,9 +79,8 @@ fn invisible(text: &str) -> Vec<(usize, char)> {
                 '\u{200D}' => !both(joins) && !(before.is_some_and(|b| is_emoji(b) || b == '\u{FE0F}') && after.is_some_and(is_emoji)),
                 // Between two letters of one direction, these change nothing.
                 '\u{200E}' | '\u{200F}' | '\u{61C}' => {
-                    let mark = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{61C}');
                     let one_way = both(char::is_alphanumeric) && before.is_some_and(is_rtl) == after.is_some_and(is_rtl);
-                    !line.chars().any(|c| is_rtl(c) && !mark(c)) || one_way || before.is_some_and(mark) || after.is_some_and(mark)
+                    !has_rtl || one_way || before.is_some_and(mark) || after.is_some_and(mark)
                 }
                 '\u{FE0E}' | '\u{FE0F}' => !before.is_some_and(|b| is_emoji(b) || matches!(b, '0'..='9' | '#' | '*')),
                 '\u{FEFF}' => base + i > 0,
@@ -217,8 +225,11 @@ fn outside_images(text: &str) -> Vec<usize> {
 }
 
 /// Everything of these kinds in a text, in the order of its lines. Each kind is reported once
-/// for a line.
+/// for a line. Only the beginning of a very long text is searched, and the result says so.
 pub fn find_hidden(text: &str) -> Vec<Hidden> {
+    let end = if text.len() > SEARCHED { (0..=SEARCHED).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0) } else { text.len() };
+    let too_long = end < text.len();
+    let text = &text[..end];
     let mut all: Vec<(usize, HiddenKind, char)> = invisible(text).into_iter().map(|(at, c)| (at, HiddenKind::Invisible, c)).collect();
     all.extend(prose_comments(text).into_iter().map(|r| (r.start, HiddenKind::Comment, ' ')));
     all.extend(outside_images(text).into_iter().map(|at| (at, HiddenKind::OutsideImage, ' ')));
@@ -229,6 +240,9 @@ pub fn find_hidden(text: &str) -> Vec<Hidden> {
             all.push((at, HiddenKind::Comment, ' '));
         }
         at += line.len();
+    }
+    if too_long {
+        all.push((end, HiddenKind::Unsearched, ' '));
     }
     all.sort_unstable();
     let mut out: Vec<Hidden> = Vec::new();
@@ -243,6 +257,7 @@ pub fn find_hidden(text: &str) -> Vec<Hidden> {
             HiddenKind::Invisible => format!("invisible characters such as U+{:04X}", u32::from(c)),
             HiddenKind::Comment => "a comment that a rendered page leaves out".into(),
             HiddenKind::OutsideImage => "an image from another server".into(),
+            HiddenKind::Unsearched => format!("text after the first {} KB, which was not searched, starting", SEARCHED / 1024),
         };
         out.push(Hidden { kind, line, what });
     }
