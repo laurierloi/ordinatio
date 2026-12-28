@@ -207,6 +207,15 @@ json_struct! {
         pub cooldown_until: Option<Timestamp>,
     }
 }
+json_struct! {
+    /// What became of a proposal, for whoever may read it.
+    pub struct Decided {
+        pub decision: String,
+        pub by: String,
+        pub at: Timestamp,
+        pub reason: Option<String>,
+    }
+}
 ordinatio_core::str_enum! { pub enum Decision { Accepted = "accepted", Rejected = "rejected", Deferred = "deferred" } }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -13,7 +13,7 @@ pub mod traits;
 pub mod work;
 
 pub use blob::LocalBlobs;
-pub use journal::{AliasRecord, Decision, FeedbackRecord, Journal, JournalRecord, TombstoneRecord, UpsertRecord, displaced, owns_tag, split_tag};
+pub use journal::{AliasRecord, Decided, Decision, FeedbackRecord, Journal, JournalRecord, TombstoneRecord, UpsertRecord, displaced, owns_tag, split_tag};
 #[cfg(feature = "postgres")]
 pub use postgres::PostgresStore;
 pub use sqlite::{Derive, MirrorEntry, SqliteStore, expire_event};

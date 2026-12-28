@@ -90,7 +90,7 @@ fn read(at: &dyn Requests, what: &str) -> Result<RequestView, Fail> {
 }
 
 pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
-    let a = Args::parse(raw, &["version", "config", "note"], &[])?;
+    let a = Args::parse(raw, &["version", "config", "note"], &["cloud"])?;
     a.at_most(1)?;
     let Some(what) = a.positional.first() else {
         let all = at.all()?;
@@ -102,7 +102,21 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
         return done(reveal(&t), all.to_json());
     };
     let Some(version) = a.get("version") else {
-        let v = read(at, what)?;
+        let mut v = read(at, what)?;
+        if v.local_only && a.flag("cloud") {
+            // `ord` cannot know whether a person or a model reads this, so a helper says so.
+            (v.version_id, v.text, v.replaces) = (None, None, None);
+            (v.about, v.reason) = (vec![], String::new());
+            let t = format!(
+                "{}\n\nAsked by  {}\nRisk      {}: {}\n\nIts text may not go to a model in the cloud, so it is not shown here.\nTo read it yourself:\n  ord approve {}\n",
+                command_line(&v.command),
+                v.by,
+                v.risk,
+                v.risk_why,
+                v.uri
+            );
+            return done(reveal(&t), v.to_json());
+        }
         let mut t = describe(&v);
         match &v.problem {
             Some(p) => t.push_str(&format!("\nThis cannot be approved. {} {}\n", p.what, p.why)),
@@ -250,6 +264,7 @@ mod tests {
             about: vec![],
             text: None,
             replaces: None,
+            local_only: false,
             problem: None,
         };
         v.version_id = Some(v.seal());

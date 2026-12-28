@@ -449,7 +449,9 @@ fn requests_tell_nobody_more() {
     assert_eq!(status(approve(&helper, &v)), 403);
     assert!(approve(&guest, &v).is_err());
     let done = approve(&me, &v).unwrap();
-    assert!(w.sql("SELECT reason FROM proposal_feedback").contains("They said yes"));
+    let log = helper.get("/v1/documents/history", &[("what", &uri)]).unwrap();
+    assert!(guest.get("/v1/documents/history", &[("what", &uri)]).is_err());
+    assert!(log.get("decided").unwrap().to_string().contains("They said yes"), "{log}");
     // What comes back names both versions, so it replaces exactly what was shown.
     let both = format!("{}.{}", text(&new, "version_id"), text(&old, "version_id"));
     assert!(done.get("command").unwrap().to_string().contains(&both), "{done}");

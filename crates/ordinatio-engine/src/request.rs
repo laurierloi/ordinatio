@@ -42,6 +42,8 @@ json_struct! {
         pub text: Option<String>,
         /// The text that it would replace.
         pub replaces: Option<String>,
+        /// Some of it may not go to a model in the cloud.
+        pub local_only: bool,
         /// Why it cannot be approved, for example because the document has changed.
         pub problem: Option<ErrorPayload>,
     }
@@ -246,7 +248,8 @@ impl<B: Backend> Engine<B> {
         let new = self.whole_text(ctx, &p.proposal)?;
         if let Some(d) = &p.into {
             let old = self.whole_text(ctx, d)?;
-            return Ok((self.accepted_text(&p.proposal, d, p.attest)?, Some(old)));
+            let new = self.accepted_text(&p.proposal, d, p.attest)?;
+            return Ok((self.at_its_place(ctx, p, &new, Some(&d.uri))?, Some(old)));
         }
         let trust = if p.attest { SourceTrust::HumanAuthored } else { p.proposal.source_trust };
         // What `promote` writes, too.
@@ -258,7 +261,14 @@ impl<B: Backend> Engine<B> {
             ("ttl", None),
         ];
         let new = set_fields(&new, &fields).map_err(|e| ControlPlaneError::unprocessable(e.payload(&p.proposal.path)))?;
-        Ok((new, None))
+        Ok((self.at_its_place(ctx, p, &new, None)?, None))
+    }
+
+    /// The path decides some lines too, such as the project, or how far a text is trusted.
+    fn at_its_place(&self, ctx: &CallerContext, p: &Plan, text: &[u8], existing: Option<&Uri>) -> CpResult<Vec<u8>> {
+        let domain = &p.proposal.domain;
+        let vp = PathValidator::validate(domain, &p.path).map_err(|e| ControlPlaneError::unprocessable(e.payload(&p.path)))?;
+        Ok(self.placed(ctx, &vp, domain, text, existing, new_id(self.now()))?.0.normalized_bytes)
     }
 
     /// Whether the text would be refused at its place. An approval counts only once, so it
@@ -446,11 +456,14 @@ impl<B: Backend> Engine<B> {
             text: None,
             replaces: None,
             command: vec![],
+            local_only: false,
             problem: None,
         };
+        v.local_only = d.model_policy != ModelPolicy::ApprovedCloud;
         // Whoever asks knows what they asked for, and hears nothing more about it here.
         if let Some(p) = plan.as_ref().filter(|_| full && ctx.kind == PrincipalKind::Human) {
             for d in std::iter::once(&p.proposal).chain(&p.into) {
+                v.local_only |= d.model_policy != ModelPolicy::ApprovedCloud;
                 v.about.push(format!("{} (read by {})", reveal(&views::full_path(d)), self.readers(ctx, d).map_err(store_error)?));
             }
             match &p.into {

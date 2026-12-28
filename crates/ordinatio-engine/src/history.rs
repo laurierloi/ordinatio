@@ -3,6 +3,7 @@
 use crate::care::{IDENTITY, merge_text};
 use crate::*;
 use ordinatio_policy::{Action, authorize};
+use ordinatio_store::Decided;
 
 json_struct! {
     pub struct History {
@@ -12,6 +13,8 @@ json_struct! {
         pub deleted_at: Option<Timestamp>,
         /// The newest comes first.
         pub versions: Vec<HistoryEntry>,
+        /// For a proposal or a request that someone decided about.
+        pub decided: Option<Decided>,
     }
 }
 json_struct! {
@@ -31,6 +34,10 @@ impl<B: Backend> Engine<B> {
     /// A deleted document that the caller may bring back. The last one deleted wins,
     /// because several can have had the same path.
     fn deleted(&self, ctx: &CallerContext, what: &str) -> CpResult<Option<Document>> {
+        self.gone(ctx, what, |d| self.may_restore(ctx, d))
+    }
+
+    fn gone(&self, ctx: &CallerContext, what: &str, fits: impl Fn(&Document) -> CpResult<bool>) -> CpResult<Option<Document>> {
         let what = what.strip_prefix("files/").unwrap_or(what);
         let key;
         let at = match (Uri::parse(what), what.split_once('/')) {
@@ -43,7 +50,7 @@ impl<B: Backend> Engine<B> {
         };
         let all = self.store.deleted(ctx, &at).map_err(store_error)?;
         for d in all {
-            if self.may_restore(ctx, &d)? {
+            if fits(&d)? {
                 return Ok(Some(d));
             }
         }
@@ -51,10 +58,20 @@ impl<B: Backend> Engine<B> {
     }
 
     pub(crate) fn may_restore(&self, ctx: &CallerContext, d: &Document) -> CpResult<bool> {
+        self.might(ctx, d, Action::Restore)
+    }
+
+    /// Whoever proposed something may see what became of it, while they could still read it.
+    fn proposed(&self, ctx: &CallerContext, d: &Document) -> CpResult<bool> {
+        let first = self.store.versions(ctx, &d.uri).map_err(store_error)?.into_iter().next();
+        Ok(self.cfg.is_proposal_path(&d.path) && first.is_some_and(|v| v.author_id == ctx.principal_id) && self.might(ctx, d, Action::Read)?)
+    }
+
+    fn might(&self, ctx: &CallerContext, d: &Document, action: Action) -> CpResult<bool> {
         let mut before = d.clone();
         before.deleted_at = None;
         let grants = self.store.grants(ctx, &d.uri).map_err(store_error)?;
-        Ok(authorize(ctx, &before, &grants, Action::Restore, self.now()).is_ok())
+        Ok(authorize(ctx, &before, &grants, action, self.now()).is_ok())
     }
 
     /// Like [`Engine::find`], but also finds what the caller may bring back.
@@ -63,7 +80,7 @@ impl<B: Backend> Engine<B> {
     }
 
     pub fn history(&self, ctx: &CallerContext, what: &str) -> CpResult<History> {
-        let d = self.find_any(ctx, what)?;
+        let d = self.find_any(ctx, what).or_else(|e| self.gone(ctx, what, |d| self.proposed(ctx, d))?.ok_or(e))?;
         let all = self.store.versions(ctx, &d.uri).map_err(store_error)?;
         let text = |id: &str| all.iter().find(|v| v.version_id == id).map(|v| &v.blob_sha256);
         let mut versions: Vec<HistoryEntry> = all
@@ -87,7 +104,8 @@ impl<B: Backend> Engine<B> {
             })
             .collect();
         versions.reverse();
-        Ok(History { path: views::full_path(&d), uri: d.uri, deleted_at: d.deleted_at, versions })
+        let decided = self.store.decided(ctx, &d.uri, self.now()).map_err(store_error)?;
+        Ok(History { path: views::full_path(&d), uri: d.uri, deleted_at: d.deleted_at, versions, decided })
     }
 
     /// What a document says once an older version is brought back.
