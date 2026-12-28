@@ -423,9 +423,9 @@ fn two_machines_share_a_folder() {
     assert_eq!(journals, 2, "each machine writes its own journal");
 }
 
-/// A new starter document in the configuration must not keep an agent's machine from joining.
+/// Joining an instance in use changes nothing in it, also when the configuration has a new starter document.
 #[test]
-fn an_agent_joins_without_adding_starter_documents() {
+fn joining_adds_no_starter_documents() {
     let l = Lab::new();
     let next = l.dir.join("next");
     copy(Path::new(&config()), &next);
@@ -441,10 +441,12 @@ fn an_agent_joins_without_adding_starter_documents() {
         (o.status.code().unwrap(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     };
     let late = l.dir.join("sync/files/work/rules/late.md");
-    let (c, t) = join("agent:helper", "data2");
-    assert!(c == 0 && t.contains("ord apply") && !late.exists(), "{t}");
-    let (c, t) = join("user:me", "data3");
-    assert!(c == 0 && t.contains("Added 1 starter") && late.exists(), "{t}");
+    for (who, data) in [("agent:helper", "data2"), ("user:me", "data3")] {
+        let (c, t) = join(who, data);
+        assert!(c == 0 && t.contains("ord apply") && !late.exists(), "{t}");
+    }
+    let o = l.cmd(&["apply"]).env("ORDINATIO_DATA", l.dir.join("data3")).output().unwrap();
+    assert!(o.status.success() && late.exists(), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]
