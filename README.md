@@ -106,12 +106,13 @@ It gets its task as the last argument, and can only add proposals, such as those
     id: dreamer
     principal: "agent:dreamer"
     slice: alpha                  # what it reads, with skills/** and dreams/**
-    guide: skills/dreaming/SKILL.md
     max_proposals: 3
+    prompt: |
+      Go once over everything here and dream: what does it show that nobody has written down yet?
     focus: Compare the plans with the code. Records in project/alpha/log/ go stale quickly.
 
-The skill and the template `dream` can be replaced in the same way. A second role with a `guide` is a
-second dreamer, and `ord dream <role>` names the one you want. Whoever starts it needs the rights
+The template `dream` can be replaced in the same way. For more than fits in a prompt, `guide:` names a skill to
+follow. A second role with a `prompt` or a `guide` is a second dreamer, and `ord dream <role>` names the one you want. Whoever starts it needs the rights
 `dream:read_coextent` and `dream:write_proposal` too.
 
 Your own documents are private until you share them:

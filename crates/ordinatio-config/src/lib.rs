@@ -299,7 +299,9 @@ pub struct RoleConfig {
     pub max_tokens: Option<u64>,
     /// Consecutive failures after which the job must stop.
     pub max_failures: u64,
-    /// Path of the document that says how the job is done. `ord dream` needs it.
+    /// The task in words for the agent. `ord dream` needs this or a guide.
+    pub prompt: Option<String>,
+    /// Path of a document that says how the job is done, for what does not fit in a prompt.
     pub guide: Option<String>,
     /// What to look at in this instance, in words for the agent. `ord dream` passes it on.
     pub focus: Option<String>,
@@ -1014,10 +1016,16 @@ fn role(file: &str, v: &Value) -> Res<RoleConfig> {
         max_proposals: t.num("max_proposals")?.unwrap_or(5),
         max_tokens: t.num("max_tokens")?,
         max_failures: t.num("max_failures")?.unwrap_or(3),
+        prompt: t.text("prompt")?,
         guide: t.text("guide")?,
         focus: t.text("focus")?,
     };
     t.done()?;
+    for (key, text) in [("prompt", &r.prompt), ("guide", &r.guide)] {
+        if text.as_ref().is_some_and(|x| x.trim().is_empty()) {
+            return fail(file, format!("`{key}` is empty"));
+        }
+    }
     Ok(r)
 }
 
