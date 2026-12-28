@@ -1,0 +1,468 @@
+//! What an agent may not do, it can ask for. A person approves the exact command, and it runs
+//! once, with that person's rights (FR-30).
+//!
+//! A request is a proposal in the folder `policy.requests_path`. So the limits on proposals,
+//! rejections and their reasons, synchronization and the history apply to it as they are.
+//! Nothing here runs a command: that is the task of the person's own program.
+//!
+//! An approval names a hash of everything that the person was shown. If any of it is
+//! different by then, nothing happens and they look again.
+
+use crate::*;
+use ordinatio_config::Risk;
+use ordinatio_core::json::JsonCodec;
+use ordinatio_parser::{peek, set_fields};
+use ordinatio_policy::{Action, HiddenKind, authorize, check_promotion, find_hidden, reveal};
+use std::collections::BTreeMap;
+
+json_struct! {
+    /// A request, as a person needs to see it.
+    pub struct RequestView {
+        pub uri: Uri,
+        /// Names this request and everything that is shown here. A list has none.
+        pub version_id: Option<String>,
+        /// `<domain>/<path>`
+        pub path: String,
+        pub by: String,
+        /// The words of the command, without `ord`.
+        pub command: Vec<String>,
+        /// The file that an action starts, with its hash.
+        pub program: Option<String>,
+        /// `low` or `high`.
+        pub risk: String,
+        pub risk_why: String,
+        /// Why the agent asks, in its own words.
+        pub reason: String,
+        /// Where the documents are, and who can read them now. This, `text` and `replaces` are
+        /// only for a person.
+        pub about: Vec<String>,
+        /// What would be accepted, with a sign for each invisible character.
+        pub text: Option<String>,
+        /// The text that it would replace.
+        pub replaces: Option<String>,
+        /// Why it cannot be approved, for example because the document has changed.
+        pub problem: Option<ErrorPayload>,
+    }
+}
+
+/// Commands that can be asked for.
+pub const REQUESTABLE: [&str; 2] = ["action", "promote"];
+
+const VALUED: [&str; 5] = ["--into", "--path", "--to", "--type", "--version"];
+const ATTEST: &str = "--attest-trust";
+
+fn refused(why: impl Into<String>) -> ControlPlaneError {
+    unprocessable(
+        "BadRequest",
+        "This cannot be asked for.",
+        why,
+        "ord request \"<why>\" -- promote <proposal> --to canonical, or --into <document>, or: ord request \"<why>\" -- action <name>",
+    )
+}
+
+/// Reads what follows `promote <proposal>` as the command itself will. Anything that could be
+/// read in two ways is refused.
+fn options(args: &[String]) -> CpResult<BTreeMap<&str, &str>> {
+    let mut out = BTreeMap::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let (name, value) = a.split_once('=').map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
+        let value = if name == ATTEST && value.is_none() {
+            ""
+        } else if VALUED.contains(&name) {
+            value
+                .or_else(|| it.next().map(String::as_str))
+                .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                .ok_or_else(|| refused(format!("`{name}` needs a value.")))?
+        } else {
+            return Err(refused(format!("`{a}` cannot be part of it.")));
+        };
+        // The last one would count, and the person would read about the first.
+        if out.insert(name, value).is_some() {
+            return Err(refused(format!("`{name}` is there twice.")));
+        }
+    }
+    Ok(out)
+}
+
+/// The documents that a command names, as they are written there.
+pub fn documents_of(args: &[String]) -> Vec<&str> {
+    match args {
+        [cmd, about, rest @ ..] if cmd != "action" => {
+            std::iter::once(about.as_str()).chain(options(rest).ok().and_then(|o| o.get("--into").copied())).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// The command as someone would type it.
+pub fn command_line(args: &[String]) -> String {
+    let quote = |a: &String| {
+        let plain = !a.is_empty() && a.chars().all(|c| c.is_alphanumeric() || "-_./:=@+,".contains(c));
+        if plain { a.clone() } else { format!("'{}'", a.replace('\'', "'\\''")) }
+    };
+    format!("ord {}", args.iter().map(quote).collect::<Vec<_>>().join(" "))
+}
+
+/// What accepting a proposal would do.
+struct Plan {
+    proposal: Document,
+    /// The document that it replaces.
+    into: Option<Document>,
+    /// Where the text would be afterwards.
+    path: String,
+    tier: Tier,
+    doc_type: String,
+    /// Whether the person answers for the text.
+    attest: bool,
+    /// Whether others will follow it.
+    steers: bool,
+}
+
+impl<B: Backend> Engine<B> {
+    fn is_request(&self, d: &Document) -> bool {
+        self.cfg.requests_path.as_ref().is_some_and(|p| d.path.starts_with(&format!("{p}/")))
+    }
+
+    /// Checks a command that someone asks for, and writes it out in full, with the version of
+    /// the proposal. An approval runs only what this returns.
+    fn exact_command(&self, ctx: &CallerContext, args: &[String]) -> CpResult<(Vec<String>, Option<Plan>)> {
+        let [cmd, target, rest @ ..] = args else { return Err(refused("The command is not complete.")) };
+        if !REQUESTABLE.contains(&cmd.as_str()) {
+            return Err(refused(format!("Only these commands can be asked for: {}.", REQUESTABLE.join(", "))));
+        }
+        if args.len() > 64 || args.iter().map(String::len).sum::<usize>() > 8000 {
+            return Err(refused("The command is too long to be read."));
+        }
+        if args.iter().any(|a| a.contains(['\n', '\r', '\t']) || find_hidden(a).iter().any(|h| h.kind == HiddenKind::Invisible)) {
+            return Err(refused("The command has characters that nobody can see."));
+        }
+        // Who acts, and where, is for the person to say.
+        if let Some(a) = args.iter().find(|a| ["--", "--as", "--ctx", "--json"].contains(&a.split('=').next().unwrap_or(""))) {
+            return Err(refused(format!("`{a}` cannot be part of it.")));
+        }
+        if target.starts_with('-') {
+            return Err(refused(format!("What it is about must come right after `{cmd}`.")));
+        }
+        if cmd == "action" {
+            if !self.cfg.actions.contains_key(target) {
+                let all: Vec<_> = self.cfg.actions.keys().cloned().collect();
+                return Err(refused(format!("There is no action `{target}`. Known: {}.", if all.is_empty() { "none".into() } else { all.join(", ") })));
+            }
+            return Ok((args.to_vec(), None));
+        }
+
+        let o = options(rest)?;
+        let p = self.find(ctx, target)?;
+        if !self.cfg.is_proposal_path(&p.path) || self.is_request(&p) {
+            return Err(refused("Only a proposal can be accepted. Save the text in a proposal folder first."));
+        }
+        if !self.is_markdown(&p.path) {
+            return Err(refused("Only Markdown can be accepted."));
+        }
+        if o.get("--version").is_some_and(|v| *v != p.current_version_id) {
+            return Err(stale(Some(&p.current_version_id)));
+        }
+        // Others may read the request, and a path can say too much, so it has addresses.
+        let mut exact = vec![cmd.clone(), p.uri.to_string()];
+        let (into, path, tier, doc_type): (_, String, _, _) = if let Some(into) = o.get("--into") {
+            if let Some(n) = ["--to", "--type", "--path"].iter().find(|n| o.contains_key(*n)) {
+                return Err(refused(format!("`{n}` does nothing together with `--into`.")));
+            }
+            let d = self.find(ctx, into)?;
+            if !self.is_markdown(&d.path) {
+                return Err(refused("Only Markdown can be replaced."));
+            }
+            exact.extend(["--into".into(), d.uri.to_string()]);
+            let x = (d.path.clone(), d.tier, d.doc_type.clone());
+            (Some(d), x.0, x.1, x.2)
+        } else {
+            let Some(tier) = o.get("--to").and_then(|t| Tier::parse(t)).filter(|t| *t != Tier::Session) else {
+                return Err(refused("`--to working`, `--to canonical` or `--into <document>` is missing."));
+            };
+            let doc_type = o.get("--type").map_or_else(|| p.doc_type.clone(), |t| (*t).to_owned());
+            if p.uri.relocated(&p.domain, &doc_type).is_none() {
+                return Err(refused(format!("`{doc_type}` is not a valid type.")));
+            }
+            if tier <= p.tier && !o.contains_key("--type") && !o.contains_key("--path") {
+                return Err(refused(format!("The document already has the tier `{}`.", p.tier)));
+            }
+            let path = match o.get("--path") {
+                Some(x) => (*x).to_owned(),
+                None => self.promotion_path(&p, &doc_type, true)?,
+            };
+            exact.extend(["--to".into(), tier.to_string()]);
+            for n in ["--type", "--path"] {
+                exact.extend(o.get(n).into_iter().flat_map(|v| [n.to_owned(), (*v).to_owned()]));
+            }
+            (None, path, tier, doc_type)
+        };
+        // Whoever approves this answers for the text, so the command says so.
+        let steers = self.cfg.needs_attestation(&nfc::nfc_lower(&path));
+        let attest = o.contains_key(ATTEST) || (steers && p.source_trust != SourceTrust::HumanAuthored);
+        if attest {
+            exact.push(ATTEST.into());
+        }
+        exact.extend(["--version".into(), p.current_version_id.clone()]);
+        Ok((exact, Some(Plan { proposal: p, into, path, tier, doc_type, attest, steers })))
+    }
+
+    /// The text of a document for someone who decides about it. All of it, or an error.
+    fn whole_text(&self, ctx: &CallerContext, d: &Document) -> CpResult<Vec<u8>> {
+        let (b, partly) = self.text_for(ctx, d, &d.blob_sha256)?;
+        if partly { Err(denied(&Denial::RawTextRequired)) } else { Ok(b) }
+    }
+
+    /// The text that would be stored, and the one that it replaces.
+    fn outcome(&self, ctx: &CallerContext, p: &Plan) -> CpResult<(Vec<u8>, Option<Vec<u8>>)> {
+        let new = self.whole_text(ctx, &p.proposal)?;
+        if let Some(d) = &p.into {
+            let old = self.whole_text(ctx, d)?;
+            return Ok((self.accepted_text(&p.proposal, d, p.attest)?, Some(old)));
+        }
+        let trust = if p.attest { SourceTrust::HumanAuthored } else { p.proposal.source_trust };
+        let fields = [("type", Some(p.doc_type.clone())), ("tier", Some(p.tier.to_string())), ("source_trust", Some(trust.to_string()))];
+        let new = set_fields(&new, &fields).map_err(|e| ControlPlaneError::unprocessable(e.payload(&p.proposal.path)))?;
+        Ok((new, None))
+    }
+
+    /// Whether the text would be refused at its place. An approval counts only once, so it
+    /// should not be spent on a command that fails.
+    fn rehearse(&self, ctx: &CallerContext, p: &Plan, text: &[u8]) -> CpResult<()> {
+        let person = ctx.kind == PrincipalKind::Human;
+        let bad = self.check(ctx, &p.proposal.domain, &p.path, text, Some(p.tier)).errors.into_iter();
+        // The person may write where the agent may not.
+        if let Some(e) = bad.into_iter().find(|e| person || e.code != Denial::ReadOnlyPath.payload().code) {
+            return Err(ControlPlaneError::unprocessable(e));
+        }
+        if !person {
+            return Ok(());
+        }
+        if let Some(d) = &p.into {
+            self.may_accept(ctx, &p.proposal, d, p.attest)?;
+            let grants = self.store.grants(ctx, &d.uri).map_err(store_error)?;
+            return authorize(ctx, d, &grants, Action::Write, self.now()).map_err(|e| denied(&e));
+        }
+        check_promotion(ctx, p.proposal.source_trust, p.steers, p.attest).map_err(|e| denied(&e))?;
+        let grants = self.store.grants(ctx, &p.proposal.uri).map_err(store_error)?;
+        let mut target = p.proposal.clone();
+        target.tier = p.tier;
+        let action = if p.tier == Tier::Canonical { Action::Promote } else { Action::Write };
+        authorize(ctx, &target, &grants, action, self.now()).map_err(|e| denied(&e))?;
+        self.no_unsaved_edits(&p.proposal)?;
+        match self.store.holder(ctx, &p.proposal.domain, &nfc::nfc_lower(&p.path)).map_err(store_error)? {
+            Some(d) if d.uri != p.proposal.uri => Err(unprocessable(
+                "PathInUse",
+                format!("`{}` is in use already.", p.path),
+                "Another document has this path.",
+                "Ask with another --path, or with --into",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The configuration decides about its own actions. About accepting, this does.
+    fn risk(&self, command: &[String], plan: Option<&Plan>) -> (Risk, String) {
+        let (risk, why) = match plan {
+            None => {
+                return match command.get(1).and_then(|a| self.cfg.actions.get(a)) {
+                    Some(a) => (a.risk, a.description.clone()),
+                    None => (Risk::High, "It cannot be approved as it is".into()),
+                };
+            }
+            Some(p) if p.attest => (Risk::High, "You answer for the text, and others follow it"),
+            Some(p) if p.steers => (Risk::High, "Others follow this text"),
+            Some(p) if p.into.is_some() => (Risk::High, "It replaces the text of a document. `ord restore` brings the old one back"),
+            Some(p) if p.tier == Tier::Canonical => (Risk::High, "Others rely on accepted documents"),
+            Some(_) => (Risk::Low, "It becomes an ordinary document"),
+        };
+        (risk, why.into())
+    }
+
+    /// Where a request goes. That of a document goes where the document is. For an action, the
+    /// domain says who can read it.
+    fn request_domain(&self, ctx: &CallerContext, about: Option<&Plan>, given: Option<&str>) -> CpResult<String> {
+        match (about.map(|p| &p.proposal.domain), given) {
+            (Some(p), Some(d)) if p != d => Err(refused(format!("It is about a document in `{p}`, so it belongs there."))),
+            (Some(p), _) => Ok(p.clone()),
+            (None, Some(d)) if self.cfg.domains.contains_key(d) && ctx.domains.contains(d) => Ok(d.to_owned()),
+            (None, Some(_)) => Err(hidden()),
+            (None, None) => {
+                let open: Vec<&String> = self.cfg.domains.keys().filter(|d| ctx.domains.contains(d.as_str())).collect();
+                match open[..] {
+                    [one] => Ok(one.clone()),
+                    [] => Err(hidden()),
+                    _ => Err(unprocessable(
+                        "DomainNeeded",
+                        "It is not clear who may read this request.",
+                        format!("You work in several domains: {}.", open.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", ")),
+                        "Add --domain <domain> before the lone --",
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Stores a request. Returns its path, `<domain>/<path>`. `before` hears that path when
+    /// everything else is checked, and can still say no.
+    pub fn request(
+        &self,
+        ctx: &CallerContext,
+        args: &[String],
+        why: &str,
+        domain: Option<&str>,
+        before: impl FnOnce(&str) -> CpResult<()>,
+    ) -> CpResult<(String, CommitResponse)> {
+        let Some(folder) = &self.cfg.requests_path else {
+            return Err(unprocessable(
+                "NoRequests",
+                "This instance takes no requests.",
+                "`policy.requests_path` is not set.",
+                "Ask the person directly, or set it in scriptorium.toml to a folder that `proposal_globs` covers",
+            ));
+        };
+        if why.trim().is_empty() {
+            return Err(refused("The person needs a reason to decide."));
+        }
+        let _l = self.lock().map_err(store_error)?;
+        let (args, plan) = self.exact_command(ctx, args)?;
+        if let Some(p) = &plan {
+            // Whoever cannot see all of a text can still ask. The person sees it.
+            match self.outcome(ctx, p) {
+                Ok((text, _)) => self.rehearse(ctx, p, &text)?,
+                Err(e) if e.status == 403 => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let domain = self.request_domain(ctx, plan.as_ref(), domain)?;
+        let ts = self.next_ts().map_err(store_error)?;
+        let id = new_id(ts);
+        // JSON text is also valid in YAML.
+        let words = args.iter().map(|a| json::Json::Str(a.clone()).to_string()).collect::<Vec<_>>().join(", ");
+        let title = json::Json::Str(format!("Request: {} {}", args[0], args[1]));
+        let refs = plan.map_or_else(String::new, |p| format!("refs: [\"{}\"]\n", p.proposal.uri));
+        let text = format!("---\ntitle: {title}\ncommand: [{words}]\n{refs}---\n# Why\n\n{}\n\n# Command\n\n    {}\n", why.trim(), command_line(&args));
+        if peek(text.as_bytes(), "command").map(|v| v.scalars()).as_ref() != Some(&args) {
+            return Err(refused("The command has characters that cannot be stored."));
+        }
+        let tail = id.to_string().to_ascii_lowercase();
+        let path = format!("{folder}/{}-{}.md", args[0], &tail[tail.len() - 10..]);
+        // `save` checks the same again. Here, a refusal costs nothing.
+        if let Some(e) = self.check(ctx, &domain, &path, text.as_bytes(), None).errors.into_iter().next() {
+            return Err(ControlPlaneError::unprocessable(e));
+        }
+        let mut new = self.asset_record(ctx, &domain, &path, None, id, ts)?.document();
+        new.path.clone_from(&path);
+        let action = if ctx.is_dreaming { Action::DreamPropose } else { Action::Propose };
+        authorize(ctx, &new, &[], action, self.now()).map_err(|d| denied(&d))?;
+        self.refuse_rejected(ctx, text.as_bytes())?;
+        self.room_for_proposal(ctx)?;
+        before(&format!("{domain}/{path}"))?;
+        let r = self.save(ctx, &domain, &path, text.as_bytes(), None, SaveOptions { minted: Some(id), ..Default::default() })?.response;
+        Ok((format!("{domain}/{path}"), r))
+    }
+
+    /// The requests that wait for a decision, without the texts that they are about.
+    pub fn requests(&self, ctx: &CallerContext) -> CpResult<Vec<RequestView>> {
+        let Some(p) = &self.cfg.requests_path else { return Ok(vec![]) };
+        let f = SliceFilter { include: vec![format!("{p}/**")], ..Default::default() };
+        let docs = self.store.query_slice(ctx, &f, self.now()).map_err(store_error)?;
+        docs.iter().map(|d| self.view(ctx, d, false)).collect()
+    }
+
+    pub fn request_view(&self, ctx: &CallerContext, what: &str) -> CpResult<RequestView> {
+        let d = self.find(ctx, what)?;
+        if !self.is_request(&d) {
+            return Err(unprocessable("NotARequest", format!("`{}` is not a request.", d.path), "Only requests can be approved.", "ord approve"));
+        }
+        self.view(ctx, &d, true)
+    }
+
+    fn view(&self, ctx: &CallerContext, d: &Document, full: bool) -> CpResult<RequestView> {
+        let raw = self.text_for(ctx, d, &d.blob_sha256)?.0;
+        let text = String::from_utf8_lossy(&raw);
+        let mut command = peek(&raw, "command").map(|v| v.scalars()).unwrap_or_default();
+        // The file can have been written by hand, so it gets the same checks again.
+        let (plan, mut problem) = match self.exact_command(ctx, &command) {
+            Ok((c, plan)) if c == command => (plan, None),
+            Ok(_) => (None, Some(*refused("It does not say exactly what would be accepted.").error)),
+            Err(e) => (None, Some(*e.error)),
+        };
+        let (risk, risk_why) = self.risk(if problem.is_none() { &command } else { &[] }, plan.as_ref());
+        // The first version says who asked. A later one could have been saved by someone else.
+        let by = self.store.versions(ctx, &d.uri).map_err(store_error)?.into_iter().find(|v| v.version_id == d.current_version_id);
+        let action = self.cfg.actions.get(command.get(1).map_or("", String::as_str)).filter(|_| problem.is_none() && command[0] == "action");
+        let mut v = RequestView {
+            uri: d.uri.clone(),
+            version_id: None,
+            path: views::full_path(d),
+            by: by.map_or_else(|| d.owner_id.clone(), |v| v.author_id),
+            program: action.map(|a| format!("{} sha256:{}", a.run.file, a.run.sha256)),
+            risk: risk.to_string(),
+            risk_why,
+            reason: reveal(text[body_start(&text)..].trim()),
+            about: vec![],
+            text: None,
+            replaces: None,
+            command: vec![],
+            problem: None,
+        };
+        // Whoever asks knows what they asked for, and hears nothing more about it here.
+        if let Some(p) = plan.as_ref().filter(|_| full && ctx.kind == PrincipalKind::Human) {
+            for d in std::iter::once(&p.proposal).chain(&p.into) {
+                v.about.push(format!("{} (read by {})", reveal(&views::full_path(d)), self.readers(ctx, d).map_err(store_error)?));
+            }
+            if let Some(d) = &p.into
+                && let Some(last) = command.last_mut()
+            {
+                // Replaces exactly the text that is shown here.
+                *last = format!("{last}.{}", d.current_version_id);
+            }
+            let show = |b: &[u8]| reveal(&String::from_utf8_lossy(b));
+            match self.outcome(ctx, p) {
+                Ok((new, old)) => {
+                    problem = self.rehearse(ctx, p, &new).err().map(|e| *e.error);
+                    (v.text, v.replaces) = (Some(show(&new)), old.as_deref().map(show));
+                }
+                Err(e) => problem = Some(*e.error),
+            }
+        }
+        // In a list, one request must not look like two.
+        v.command = command.iter().map(|a| reveal(a).replace('\n', "<U+000A>").replace('\t', "<U+0009>")).collect();
+        v.problem = problem;
+        if full {
+            let shown = sha256::sha256_hex(v.to_json().to_string().as_bytes());
+            v.version_id = Some(format!("{}.{}", d.current_version_id, &shown[..32]));
+        }
+        Ok(v)
+    }
+
+    /// Closes a request as approved and returns its command, for the person's program to run.
+    /// `version` is what the person read. Only a person can approve, and only once.
+    pub fn approve(&self, ctx: &CallerContext, what: &str, version: &str) -> CpResult<RequestView> {
+        if ctx.kind != PrincipalKind::Human || !ctx.act_chain.is_empty() {
+            return Err(denied(&Denial::HumanRequired));
+        }
+        let _l = self.lock().map_err(store_error)?;
+        let v = self.request_view(ctx, what)?;
+        if v.version_id.as_deref() != Some(version) {
+            return Err(ControlPlaneError::conflict(ErrorPayload::new(
+                "VersionConflict",
+                "Nothing was approved, because the request is not what was shown.",
+                "It, a document or who can read one has changed since.",
+                format!("Read it again: ord approve {}", v.uri),
+            )));
+        }
+        if let Some(p) = v.problem {
+            return Err(ControlPlaneError::unprocessable(p));
+        }
+        let d = self.find(ctx, &v.uri.to_string())?;
+        let grants = self.store.grants(ctx, &d.uri).map_err(store_error)?;
+        let mut target = d.clone();
+        target.tier = Tier::Canonical;
+        authorize(ctx, &target, &grants, Action::Promote, self.now()).map_err(|e| denied(&e))?;
+        // The decision and the request itself stay in the history, and the command keeps its own record.
+        self.close(ctx, &d, Decision::Accepted, None)?;
+        Ok(v)
+    }
+}

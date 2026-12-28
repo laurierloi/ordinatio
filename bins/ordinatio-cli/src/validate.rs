@@ -67,50 +67,71 @@ impl Drop for Folder {
     }
 }
 
-fn one(root: &Path, h: &HookRef, graph: &[u8], limit: Duration) -> Result<Vec<Json>, Fail> {
-    let failed = |why: String| {
-        problem("ValidatorFailed", format!("`{}` did not finish its check.", h.file), why, "Correct the validator, or remove it from `allowed_hooks`")
-    };
+/// A program to run, in a folder of its own that is removed afterwards.
+pub struct Copy(Folder);
+impl Copy {
+    pub fn program(&self) -> PathBuf {
+        self.0.0.join("program")
+    }
+}
+
+/// Copies a program of the repository, if it is exactly the one that `setting` names. What
+/// runs later is this copy of the bytes that were checked.
+pub fn checked_copy(root: &Path, h: &HookRef, setting: &str) -> Result<Copy, Fail> {
     let bytes = fs::read(root.join(&h.file)).map_err(|e| io_problem(&format!("`{}` cannot be read.", h.file), e))?;
     let is = sha256_hex(&bytes);
     if is != h.sha256 {
         return Err(problem(
-            "ValidatorChanged",
+            "ProgramChanged",
             format!("`{}` was not run.", h.file),
             format!("It is not the file that was allowed. Its hash is {is}."),
-            "Read the file. If it is right, put the new hash into `allowed_hooks`",
+            format!("Read the file. If it is right, put the new hash into `{setting}`"),
         ));
     }
-    // What runs is a copy of the bytes that were just checked.
-    let dir = Folder(std::env::temp_dir().join(format!("ord-validate-{}-{}", std::process::id(), &is[..12])));
-    let io = |e: std::io::Error| io_problem("The validator cannot be prepared.", e);
-    let _ = fs::remove_dir_all(&dir.0);
-    fs::create_dir(&dir.0).map_err(io)?;
-    let (prog, work) = (dir.0.join("validator"), dir.0.join("work"));
-    fs::create_dir(&work).map_err(io)?;
+    let io = |e: std::io::Error| io_problem("The program cannot be prepared.", e);
+    let copy = Copy(Folder(std::env::temp_dir().join(format!("ord-program-{}-{}", std::process::id(), &is[..12]))));
+    let _ = fs::remove_dir_all(&copy.0.0);
+    let mut b = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&copy.0.0).map_err(io)?;
     {
         let mut o = fs::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o700);
-        o.open(&prog).and_then(|mut f| f.write_all(&bytes)).map_err(io)?;
+        o.open(copy.program()).and_then(|mut f| f.write_all(&bytes)).map_err(io)?;
     }
-    let mut c = Command::new(&prog);
-    c.current_dir(&work).env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin").env("LANG", "C.UTF-8").env("HOME", &work);
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    Ok(copy)
+}
+
+/// Starts a fresh copy. Another thread may have started a program while it was still open.
+pub fn patiently<T>(mut start: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let mut tries = 0;
-    let mut child = loop {
-        match c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
-            Ok(x) => break x,
-            // Another thread may have started a program while the copy was open.
+    loop {
+        match start() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(e) => return Err(failed(format!("It cannot be started: {e}."))),
+            r => return r,
         }
+    }
+}
+
+fn one(root: &Path, h: &HookRef, graph: &[u8], limit: Duration) -> Result<Vec<Json>, Fail> {
+    let failed = |why: String| {
+        problem("ValidatorFailed", format!("`{}` did not finish its check.", h.file), why, "Correct the validator, or remove it from `allowed_hooks`")
     };
+    let copy = checked_copy(root, h, "allowed_hooks")?;
+    let work = copy.0.0.join("work");
+    fs::create_dir(&work).map_err(|e| io_problem("The program cannot be prepared.", e))?;
+    let mut c = Command::new(copy.program());
+    c.current_dir(&work).env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin").env("LANG", "C.UTF-8").env("HOME", &work);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = patiently(|| c.spawn()).map_err(|e| failed(format!("It cannot be started: {e}.")))?;
     let (input, mut out, mut err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let graph = graph.to_vec();
     // It may stop reading early, which is its own business.

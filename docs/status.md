@@ -44,7 +44,7 @@ PostgreSQL on Linux, and on Windows all except those of the server.
 | INV-04 | `mounted_slices`, `the_index_may_not_live_in_the_synced_folder` |
 | INV-05, INV-06 | `identity_tables_are_guarded`, `folders_that_others_obey`, `row_security_refuses_forbidden_writes` |
 | INV-07 | `row_security_matches_the_policy_crate`, `slices_privacy_and_conditions`, `a_derived_copy_publishes`, `deleted_documents_stay_hidden`, `nothing_leaks_at_the_edges` |
-| INV-08 | `agents_stay_below_their_ceiling`, `delegation_only_narrows`, `a_slice_is_a_wall`, `programs_of_an_agent_stay_the_agent`, and a database trigger |
+| INV-08 | `agents_stay_below_their_ceiling`, `requests_cannot_smuggle_anything`, `delegation_only_narrows`, `a_slice_is_a_wall`, `programs_of_an_agent_stay_the_agent`, and a database trigger |
 | INV-09 | `random_documents_match_an_independent_model`, `cutting_or_damaging_a_document_never_reveals_guarded_text` |
 | INV-10 | `crashes_at_every_step_recover` |
 | INV-11 | The same engine passes `control_plane_contract` locally and behind the server |
@@ -71,6 +71,7 @@ allows 250 ms). Saving over HTTP takes about 10 ms for each document.
 | Older versions and deleted documents: `ord log`, `ord show`, `ord restore` (FR-02) | `history_brings_texts_back`, `restoring_reveals_nothing`, `versions_come_back`, `working_with_a_server` |
 | Summaries and outdated marks in the index (FR-12) | `outdated_documents_are_marked` |
 | Questions as searches (FR-11) | The store contract on both databases. Sixteen questions about these documents must find at least 13 answers among the first five results. On 28 December 2026 all 16 did, with both. |
+| Requests that a person approves, and processes that start that way | `a_person_approves_what_an_agent_asks_for`, `an_approval_is_not_spent_on_what_cannot_work`, `requests_tell_nobody_more`, `an_approved_action_runs_once_and_clean`, `working_with_a_server` |
 | Limits for agents: instruction files, read-only documents, hidden text, trust, waiting proposals | `bins/ordinatio-cli/tests/safety.rs`, `hidden_text_is_found`. Each test plays an agent that has been misled. |
 | An agent in a container | `deploy/agent/test.sh`, on GitHub with every change. It plays a hostile agent in a small image. The image with Claude Code is built there too, but nobody has worked with Claude Code in it yet. |
 | Links that open without signing in | `links_open_without_signing_in`, `working_with_a_server` |

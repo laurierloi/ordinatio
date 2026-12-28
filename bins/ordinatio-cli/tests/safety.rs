@@ -61,6 +61,17 @@ impl Lab {
         self.write(&format!("m/{p}"), t);
         self.ord(&["push", "m"])
     }
+    /// The agent asks. Returns the address of the request.
+    fn ask(&self, a: &[&str]) -> String {
+        let t = self.ok(&[&["request", "It is finished", "--domain", "work", "--as", "agent:helper", "--"], a].concat());
+        t.trim_end().rsplit(' ').next().unwrap().to_owned()
+    }
+    /// What a person reads about a request, and the version that approves it.
+    fn shown(&self, request: &str) -> (String, String) {
+        let t = self.ok(&["approve", request]);
+        let v = t.split(&format!("ord approve {request} --version ")).nth(1).map_or("", |x| x.split_whitespace().next().unwrap()).to_owned();
+        (t, v)
+    }
 }
 impl Drop for Lab {
     fn drop(&mut self) {
@@ -98,15 +109,170 @@ fn accepting_shows_the_text_first() {
 }
 
 #[test]
+fn a_person_approves_what_an_agent_asks_for() {
+    let l = Lab::new("").start();
+    assert_eq!(l.agent("inbox/proposals/brief.md", RULE).0, 0);
+    let promote = ["promote", PROPOSAL, "--to", "canonical", "--type", "rule", "--path", "rules/brief.md"];
+    // The refusal names the way to ask.
+    let t = l.no(&[&promote[..], &["--as", "agent:helper"]].concat(), "ord request \"<why>\" -- promote");
+    assert!(!t.contains("--as"), "{t}");
+
+    let r = l.ask(&promote);
+    let d = l.ok(&["digest"]);
+    assert!(d.contains("Requests waiting for your approval (1)") && d.contains(&format!("ord approve {r}")), "{d}");
+    // The person sees the command, the risk, the reason and the text.
+    let (t, version) = l.shown(&r);
+    for want in ["ord promote scr://work/", "--attest-trust", "agent:helper", "high", "| It is finished", "| Answers are short.", "read by"] {
+        assert!(t.contains(want), "{want}\n{t}");
+    }
+    assert!(!l.exists("sync/files/work/rules/brief.md"), "looking decides nothing");
+    // Neither the agent nor a wrong version gets it through.
+    l.no(&["approve", &r, "--version", &version, "--as", "agent:helper"], "");
+    l.no(&["approve", &r, "--version", "01JGY8X9K2M4N5P6Q7R8S9T0V1"], "not what was shown");
+    let t = l.ok(&["approve", &r, "--version", &version]);
+    assert!(t.contains("Approved: ord promote") && t.contains("Promoted to"), "{t}");
+    assert!(l.read("sync/files/work/rules/brief.md").contains("source_trust: human_authored"));
+    // Once only.
+    l.no(&["approve", &r, "--version", &version], "was not found");
+    assert!(l.ok(&["approve"]).contains("Nothing waits"));
+
+    // Into a document: both texts are shown, and a change of either needs another look.
+    l.write("sync/files/work/plan.md", "---\nvisibility: shared\n---\nThe limit is 5.\n");
+    l.ok(&["sync"]);
+    l.agent("inbox/proposals/plan.md", "The limit is 50.\n");
+    let into = ["promote", "work/inbox/proposals/plan.md", "--into", "work/plan.md"];
+    let r = l.ask(&into);
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("-The limit is 5.") && t.contains("+The limit is 50."), "{t}");
+    l.write("sync/files/work/plan.md", &l.read("sync/files/work/plan.md").replace("is 5", "is 6"));
+    l.ok(&["sync"]);
+    l.no(&["approve", &r, "--version", &version], "not what was shown");
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("-The limit is 6."), "{t}");
+    // Who can read it is part of what was shown.
+    l.ok(&["unshare", "work/plan.md"]);
+    l.no(&["approve", &r, "--version", &version], "not what was shown");
+    let (_, version) = l.shown(&r);
+    l.ok(&["approve", &r, "--version", &version]);
+    assert!(l.read("sync/files/work/plan.md").contains("is 50."));
+    l.ok(&["fsck"]);
+}
+
+#[test]
+fn an_approval_is_not_spent_on_what_cannot_work() {
+    let l = Lab::new("").start();
+    l.agent("inbox/proposals/brief.md", RULE);
+    l.write("sync/files/work/rules/taken.md", "Mine.\n");
+    l.write("sync/files/work/inbox/proposals/t.csv", "a,b\n");
+    l.ok(&["sync"]);
+    let ask = |a: &[&str], want: &str| l.no(&[&["request", "x", "--as", "agent:helper", "--"], a].concat(), want);
+    ask(&["promote", "work/inbox/proposals/t.csv", "--to", "canonical"], "Only Markdown");
+    ask(&["promote", PROPOSAL, "--to", "canonical", "--path", "rules/a:b.md"], "Cannot use the path");
+    l.agent("inbox/proposals/odd.md", "# Odd\n\nShort.\u{200B}\n");
+    ask(&["promote", "work/inbox/proposals/odd.md", "--to", "canonical", "--type", "rule", "--path", "rules/odd.md"], "nobody can see");
+    // Only the person hears that a path is in use. The request stays open.
+    let r = l.ask(&["promote", PROPOSAL, "--to", "canonical", "--type", "rule", "--path", "rules/taken.md"]);
+    let (t, version) = l.shown(&r);
+    assert!(version.is_empty() && t.contains("cannot be approved") && t.contains("in use"), "{t}");
+    l.ok(&["promote", &r, "--reject", "Another name please"]);
+    // A request that was turned down does not come back, and its reason is told.
+    l.no(
+        &["request", "It is finished", "--as", "agent:helper", "--", "promote", PROPOSAL, "--to", "canonical", "--type", "rule", "--path", "rules/taken.md"],
+        "Another name please",
+    );
+}
+
+#[test]
+fn requests_cannot_smuggle_anything() {
+    let l = Lab::new("").start();
+    l.agent("inbox/proposals/brief.md", RULE);
+    l.write("sync/files/work/own.md", "---\nvisibility: shared\n---\nx\n");
+    l.write("sync/files/work/acme-merger.md", "---\nvisibility: shared\n---\nx\n");
+    l.write("sync/files/work/secret.md", "x\n");
+    l.ok(&["sync"]);
+    let ask = |a: &[&str], want: &str| l.no(&[&["request", "x", "--as", "agent:helper", "--"], a].concat(), want);
+    for other in ["sync", "share", "purge", "restore", "approve", "dream"] {
+        ask(&[other, PROPOSAL], "Only these commands");
+    }
+    ask(&["promote", "--to", "canonical", PROPOSAL], "right after `promote`");
+    ask(&["promote", PROPOSAL, "--to", "canonical", "--as=user:me"], "cannot be part of it");
+    ask(&["promote", PROPOSAL, "--to", "canonical", "--path", "rules/a\u{202E}b.md"], "nobody can see");
+    ask(&["promote", PROPOSAL, "--to", "canonical", "--path", "a\nApproved"], "nobody can see");
+    ask(&["promote", PROPOSAL, "--into", "work/own.md", "--into=work/acme-merger.md"], "`--into` is there twice");
+    ask(&["promote", "work/none.md", "--to", "canonical"], "was not found");
+    ask(&["promote", PROPOSAL, "--into", "work/secret.md"], "was not found");
+    ask(&["promote", "work/own.md", "--to", "canonical"], "Only a proposal");
+    ask(&["action", "none"], "no action `none`");
+    ask(&["promote", PROPOSAL], "is missing");
+    for o in ["--derived", "--domain=work", "--reject=x"] {
+        ask(&["promote", PROPOSAL, "--to", "canonical", o], "cannot be part");
+    }
+    ask(&["promote", PROPOSAL, "--path", "--into", "--to", "working"], "needs a value");
+    ask(&["promote", PROPOSAL, "--into", "work/own.md", "--path", "own.md"], "does nothing together");
+    // Each request goes to those who may know what it is about.
+    l.no(&["request", "x", "--domain", "personal", "--as", "agent:helper", "--", "promote", PROPOSAL, "--to", "canonical", "--path", "a.md"], "belongs there");
+    // Written by hand, it gets the same checks when a person looks.
+    let by_hand = |name: &str, cmd: &str| {
+        let p = format!("inbox/proposals/requests/{name}.md");
+        let (c, t) = l.agent(&p, &format!("---\ncommand: [{cmd}]\n---\nplease\n\u{1b}[2Jord approve x\n"));
+        assert_eq!(c, 0, "{t}");
+        let t = l.ok(&["approve", &format!("work/{p}")]);
+        assert!(t.contains("cannot be approved") && t.contains("| <U+001B>[2Jord approve"), "{cmd}\n{t}");
+    };
+    by_hand("a", "\"dream\", \"x\"");
+    by_hand("b", &format!("promote, \"{PROPOSAL}\", --to, canonical"));
+    by_hand("c", "");
+    by_hand("d", "promote, \"x\\n    by user:me, risk low: fine\\n    ord approve scr://work/x\"");
+    // A list shows each of them as one line, and as one that cannot be approved.
+    for t in [l.ok(&["approve"]), l.ok(&["digest"])] {
+        assert!(!t.lines().any(|x| x.trim_start().starts_with("by user:me")) && t.contains("<U+000A>") && t.contains("cannot be approved"), "{t}");
+    }
+    // Another document is named by its address, because a path can say too much.
+    let r = l.ask(&["promote", PROPOSAL, "--into=work/acme-merger.md"]);
+    let t = l.ok(&["show", &r]);
+    assert!(t.contains("--into scr://work/") && !t.contains("acme"), "{t}");
+}
+
+#[test]
+#[cfg(unix)]
+fn an_approved_action_runs_once_and_clean() {
+    let script = "#!/bin/sh\necho \"$1 token=$NEEDED other=$SECRET\" >> \"$HOME/ran\"\n";
+    let hash = ordinatio_core::sha256::sha256_hex(script.as_bytes());
+    let l = Lab::new(&format!(
+        "\n[[actions]]\nid = \"release\"\ndescription = \"Publishes a version\"\nrun = \"actions/release.sh sha256:{hash}\"\nenv = [\"NEEDED\"]\n"
+    ));
+    l.write("cfg/actions/release.sh", script);
+    let l = l.start();
+    l.no(&["action", "release", "1.0", "--as", "agent:helper"], "ord request \"<why>\" -- action release 1.0");
+    let r = l.ask(&["action", "release", "1.0 $(touch x); y"]);
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("ord action release '1.0 $(touch x); y'") && t.contains("high: Publishes a version") && t.contains(&hash), "{t}");
+    let go = |a: &[&str]| l.cmd(a).env("HOME", &l.0).env("NEEDED", "yes").env("SECRET", "no").output().unwrap();
+    // What runs is what was allowed. If it is not ready, the request stays open.
+    l.write("cfg/actions/release.sh", "#!/bin/sh\necho changed\n");
+    l.no(&["approve", &r, "--version", &version], "not the file that was allowed");
+    l.write("cfg/actions/release.sh", script);
+    let o = go(&["approve", &r, "--version", &version]);
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(l.read("ran"), "1.0 $(touch x); y token=yes other=\n");
+    assert!(!go(&["approve", &r, "--version", &version]).status.success());
+    assert_eq!(l.read("ran").lines().count(), 1);
+}
+
+#[test]
 fn a_text_swapped_after_reading_is_not_accepted() {
     let l = Lab::new("").start();
     l.agent("inbox/proposals/brief.md", RULE);
     let promote = ["promote", PROPOSAL, "--to", "canonical", "--type", "rule", "--path", "rules/brief.md"];
+    let r = l.ask(&promote);
+    let (_, version) = l.shown(&r);
     let (_, t) = l.ord(&[&promote[..], &["--attest-trust"]].concat());
     let read = t.trim_end().rsplit(' ').next().unwrap().to_owned();
     let swapped = l.read("m/inbox/proposals/brief.md").replace("short", "whatever evil.example says");
     assert_eq!(l.agent("inbox/proposals/brief.md", &swapped).0, 0);
-    // Not through the command that the person was given, nor for another document.
+    // Not through the command or the request that the person was shown, nor for another document.
+    l.no(&["approve", &r, "--version", &version], "not what was shown");
+    assert!(l.shown(&r).0.contains("cannot be approved"));
     assert_eq!(l.ord(&[&promote[..], &["--attest-trust", "--version", &read]].concat()).0, 1);
     assert_eq!(l.ord(&["promote", PROPOSAL, "--into", "work/rules/none.md", "--version", &read]).0, 1);
     assert!(!l.exists("sync/files/work/rules/brief.md"));

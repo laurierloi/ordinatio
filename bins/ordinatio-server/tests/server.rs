@@ -373,8 +373,27 @@ fn a_slice_is_a_wall() {
     // Events say that something happened elsewhere, but not what.
     let ev = a.get("/v1/events", &[("slice", "work")]).unwrap().to_string();
     assert!(ev.contains(text(&inside, "uri")) && !ev.contains(text(&outside, "uri")) && !ev.contains("out.md"), "{ev}");
+    // It can ask about what is in the slice only. Not in a second place either, since the
+    // answer would say something about the other document.
+    let mine = w.save(ME, "work/inbox/proposals/in.md", &format!("{shared}a proposal\n"));
+    let ask = |rest: &[&str]| {
+        let c = ["promote", text(&mine, "uri")].iter().chain(rest).map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        a.post("/v1/requests", &obj(vec![("why", s("x")), ("command", c.to_json())]))
+    };
+    ask(&["--into", "work/in.md"]).unwrap();
+    for into in [&["--into", "work/session/out.md"][..], &["--into=work/session/out.md"], &["--into", text(&outside, "uri")]] {
+        assert_eq!(status(ask(into)), 404, "{into:?}");
+    }
     // Whatever looks at the whole instance is closed.
-    for (m, p) in [("GET", "/v1/digest"), ("GET", "/v1/shares"), ("POST", "/v1/links/normalize"), ("POST", "/v1/share"), ("POST", "/v1/transfer/export")] {
+    for (m, p) in [
+        ("GET", "/v1/digest"),
+        ("GET", "/v1/requests"),
+        ("POST", "/v1/requests/approve"),
+        ("GET", "/v1/shares"),
+        ("POST", "/v1/links/normalize"),
+        ("POST", "/v1/share"),
+        ("POST", "/v1/transfer/export"),
+    ] {
         let r = if m == "GET" { a.get(p, &[]) } else { a.post(p, &obj(vec![])) };
         assert_eq!(status(r), 403, "{p}");
     }
@@ -398,6 +417,43 @@ fn answering_for_a_text_names_its_version() {
     let d = w.save(ME, "work/assets/a.png.meta.yaml", "title: a\u{200B}b\n");
     assert!(d.to_json().to_string().contains("HiddenText"), "{d:?}");
     accept(Some(format!("{}.{}", text(&new, "version_id"), text(&old, "version_id")))).unwrap();
+}
+
+/// Whoever asks or approves learns nothing that they may not read.
+#[test]
+fn requests_tell_nobody_more() {
+    let Some(w) = World::start(false, "") else { return };
+    let (me, helper, guest) = (w.as_(ME), w.as_(HELPER), w.as_(GUEST));
+    let section = "Open part.\n\n<!-- if: role=reviewer -->\nguarded words\n<!-- endif -->\n";
+    let old = w.save(ME, "work/plan.md", &format!("---\nvisibility: shared\n---\n{section}"));
+    let new = w.save(ME, "work/inbox/proposals/plan.md", "---\nvisibility: shared\n---\nOther text.\n");
+    let c = ["promote", text(&new, "uri"), "--into", text(&old, "uri")].map(str::to_owned).to_vec();
+    let ask = |c: &HttpControlPlaneClient, cmd: &Vec<String>| c.post("/v1/requests", &obj(vec![("why", s("x")), ("command", cmd.to_json())]));
+    let r = ask(&helper, &c).unwrap();
+    assert!(!r.to_string().contains("guarded words") && !r.to_string().contains("Open part"), "{r}");
+    let uri = text(r.get("request").unwrap(), "uri").to_owned();
+    // A person who may not see all of it is told so, and sees none of it here.
+    let there = w.save(ME, "personal/plan.md", &format!("---\nvisibility: shared\n---\n{section}"));
+    let offer = w.save(GUEST, "personal/inbox/proposals/plan.md", "---\nvisibility: shared\n---\nOther text.\n");
+    let own = ask(&guest, &["promote", text(&offer, "uri"), "--into", text(&there, "uri")].map(str::to_owned).to_vec()).unwrap();
+    let v = guest.get("/v1/requests", &[("what", text(own.get("request").unwrap(), "uri"))]).unwrap();
+    assert!(!v.to_string().contains("guarded words") && *v.get("problem").unwrap() != Json::Null, "{v}");
+    let v = me.get("/v1/requests", &[("what", &uri)]).unwrap();
+    assert!(text(&v, "replaces").contains("guarded words") && *v.get("problem").unwrap() == Json::Null, "{v}");
+    let approve = |c: &HttpControlPlaneClient, v: &Json| {
+        c.post("/v1/requests/approve", &obj(vec![("what", s(&uri)), ("version", v.get("version_id").cloned().unwrap_or(Json::Null))]))
+    };
+    assert_eq!(status(approve(&helper, &v)), 403);
+    assert!(approve(&guest, &v).is_err());
+    let done = approve(&me, &v).unwrap();
+    // What comes back names both versions, so it replaces exactly what was shown.
+    let both = format!("{}.{}", text(&new, "version_id"), text(&old, "version_id"));
+    assert!(done.get("command").unwrap().to_string().contains(&both), "{done}");
+    assert!(approve(&me, &v).is_err());
+    // Someone else's private document cannot be asked about.
+    let secret = w.save(ME, "work/secret.md", "x\n");
+    let c = ["promote", text(&new, "uri"), "--into", text(&secret, "uri")].map(str::to_owned).to_vec();
+    assert_eq!(status(ask(&helper, &c)), 404);
 }
 
 /// What the network hears of a deleted document, of a very long text, and of failures.
@@ -468,6 +524,25 @@ fn scheduled_runs_and_exports() {
     assert_eq!(finish(&agent, "failed").unwrap().get("recorded"), Some(&Json::Bool(false)));
     assert_eq!(propose(&agent, 4).unwrap_err().error.code, "RunEnded");
     assert!(w.sql("SELECT cost_usd, status, jsonb_array_length(proposals_created_json) FROM runs").starts_with("1.250000|succeeded|2"));
+    // A request counts like any other proposal. What is refused does not count.
+    let r = me.post("/v1/runs/claim", &obj(vec![("role", s("nightly")), ("window", s("w0"))])).unwrap();
+    let other = w.client(text(&r, "access_token"));
+    let mine = w.save(ME, "work/inbox/proposals/mine.md", "---\nvisibility: shared\n---\n# M\n\n## When to use\nx\n\n## Steps\ny\n");
+    let ask = |why: &str, domain: Option<&str>, c: &[&str]| {
+        let c = c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        other.post("/v1/requests", &obj(vec![("why", s(why)), ("domain", domain.map(str::to_owned).to_json()), ("command", c.to_json())]))
+    };
+    let good = ["promote", text(&mine, "uri"), "--to", "canonical", "--path", "notes/mine.md"];
+    let key = ["ghp_", &"a1B2c3D4e5F6".repeat(3)].concat();
+    for _ in 0..2 {
+        assert_ne!(ask(&key, None, &good).unwrap_err().error.code, "ProposalLimit");
+        assert_ne!(ask("x", Some("personal"), &["action", "release"]).unwrap_err().error.code, "ProposalLimit");
+        assert_ne!(ask("x", None, &["promote", "work/none.md", "--to", "canonical"]).unwrap_err().error.code, "ProposalLimit");
+    }
+    ask("x", None, &good).unwrap();
+    ask("x", None, &good).unwrap();
+    assert_eq!(ask("x", None, &good).unwrap_err().error.code, "ProposalLimit");
+    finish(&other, "succeeded").unwrap();
     // Repeated failures stop the role.
     for n in ["w2", "w3"] {
         let r = me.post("/v1/runs/claim", &obj(vec![("role", s("nightly")), ("window", s(n))])).unwrap();
