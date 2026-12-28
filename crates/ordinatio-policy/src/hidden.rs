@@ -14,8 +14,8 @@ pub enum HiddenKind {
     Unsearched,
 }
 
-/// How much of a text is searched, in bytes. Whoever asks for a list must not have to wait
-/// because of what someone wrote.
+/// How much of a text is searched for a list, in bytes. Whoever asks for one must not have to
+/// wait because of what someone wrote.
 const SEARCHED: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,11 +225,19 @@ fn outside_images(text: &str) -> Vec<usize> {
 }
 
 /// Everything of these kinds in a text, in the order of its lines. Each kind is reported once
-/// for a line. Only the beginning of a very long text is searched, and the result says so.
+/// for a line.
 pub fn find_hidden(text: &str) -> Vec<Hidden> {
+    search(text, false)
+}
+
+/// The same for a list of many texts. Only the beginning of a very long one is searched, and
+/// the result says so.
+pub fn find_hidden_early(text: &str) -> Vec<Hidden> {
     let end = if text.len() > SEARCHED { (0..=SEARCHED).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0) } else { text.len() };
-    let too_long = end < text.len();
-    let text = &text[..end];
+    search(&text[..end], end < text.len())
+}
+
+fn search(text: &str, too_long: bool) -> Vec<Hidden> {
     let mut all: Vec<(usize, HiddenKind, char)> = invisible(text).into_iter().map(|(at, c)| (at, HiddenKind::Invisible, c)).collect();
     all.extend(prose_comments(text).into_iter().map(|r| (r.start, HiddenKind::Comment, ' ')));
     all.extend(outside_images(text).into_iter().map(|at| (at, HiddenKind::OutsideImage, ' ')));
@@ -242,7 +250,7 @@ pub fn find_hidden(text: &str) -> Vec<Hidden> {
         at += line.len();
     }
     if too_long {
-        all.push((end, HiddenKind::Unsearched, ' '));
+        all.push((text.len(), HiddenKind::Unsearched, ' '));
     }
     all.sort_unstable();
     let mut out: Vec<Hidden> = Vec::new();

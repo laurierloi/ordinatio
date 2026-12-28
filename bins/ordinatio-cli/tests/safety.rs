@@ -195,6 +195,30 @@ fn nothing_is_lost_under_a_dot_name() {
 }
 
 #[test]
+fn long_texts_are_searched_to_the_end() {
+    let l = Lab::new("").start();
+    let long = "Some words to read.\n".repeat(16_000);
+    let hidden = long.clone() + "The\u{200B}end.\n";
+    let (c, t) = l.agent("notes/long.md", &hidden);
+    assert!(c == 0 && t.contains("U+200B in line"), "{t}");
+    l.write("sync/files/work/mine.md", &hidden);
+    assert!(l.ok(&["sync"]).contains("U+200B in line"));
+    for p in ["work/mine.md", "work/notes/long.md"] {
+        assert!(l.ord(&["lint", p]).1.contains("U+200B in line"), "{p}");
+    }
+    // Where others follow the text, length alone is no reason to refuse it.
+    l.write("sync/files/work/rules/long.md", &long);
+    l.ok(&["sync"]);
+    l.write("sync/files/work/rules/long.md", &hidden);
+    assert!(l.ord(&["sync"]).1.contains("nobody can see"));
+    l.write("sync/files/work/rules/long.md", &long);
+    // The digest reads only the beginning, and says so.
+    assert_eq!(l.agent("inbox/proposals/long.md", &hidden).0, 0);
+    let d = l.ok(&["digest"]);
+    assert!(d.contains("not searched"), "{d}");
+}
+
+#[test]
 #[cfg(unix)]
 fn a_folder_removed_in_part_deletes_nothing() {
     use std::os::unix::fs::PermissionsExt;
@@ -214,7 +238,8 @@ fn a_folder_removed_in_part_deletes_nothing() {
         assert!(!l.exists("p") && t.contains("\"folder_kept\":false"), "{t}");
         return;
     }
-    l.no(&["push", "p", "--remove"], "only in part");
+    let t = l.no(&["push", "p", "--remove"], "only in part");
+    assert!(t.contains("up to date"), "{t}");
     mode(0o755);
     l.no(&["push", "p"], "not a mounted slice");
     for n in ["n1", "n2", "n3", "zz/n4"] {

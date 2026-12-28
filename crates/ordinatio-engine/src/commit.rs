@@ -3,7 +3,8 @@
 use crate::*;
 use ordinatio_parser::{ParseWarning, conditional, peek, peek_uri, set_fields};
 use ordinatio_policy::{
-    Action, Finding as SecretFinding, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, find_hidden, lint, scan_secret_bytes,
+    Action, Finding as SecretFinding, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, find_hidden, find_hidden_early, lint,
+    scan_secret_bytes,
 };
 
 #[derive(Default)]
@@ -111,6 +112,7 @@ impl<B: Backend> Engine<B> {
         }
         if !self.is_markdown(&vp.path) {
             out.errors.extend(self.check_asset(&vp.path, bytes).err().map(|e| *e.error));
+            out.errors.extend(self.hidden_text(&vp.path, SourceTrust::HumanAuthored, bytes).err().map(|e| *e.error));
             return out;
         }
         let existing = self.store.holder(ctx, domain, &vp.path).ok().flatten().map(|d| d.uri);
@@ -569,14 +571,13 @@ impl<B: Backend> Engine<B> {
             s.join(", ")
         };
         let mut found = find_hidden(text);
-        let refused = |h: &ordinatio_policy::Hidden| matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched);
-        if followed && found.iter().any(refused) {
-            found.retain(refused);
+        if followed && found.iter().any(|h| h.kind == HiddenKind::Invisible) {
+            found.retain(|h| h.kind == HiddenKind::Invisible);
             return Err(unprocessable(
                 "InvisibleText",
-                format!("`{path}` was not saved, because it has text that nobody can see, or is too long to be searched for it."),
+                format!("`{path}` was not saved, because it has text that nobody can see."),
                 format!("Others follow what is in this folder. Found: {}.", list(found)),
-                "Remove these characters, or split a long text. `ord lint <path>` lists them",
+                "Remove these characters. `ord lint <path>` lists them",
             ));
         }
         // Comments are common in people's own notes and in templates.
@@ -598,7 +599,7 @@ impl<B: Backend> Engine<B> {
             return Ok(None);
         }
         let b = self.blobs.get(&d.blob_sha256).and_then(|b| b.ok_or(StoreError::NotFound)).map_err(store_error)?;
-        let v = find_hidden(&String::from_utf8_lossy(&b));
+        let v = find_hidden_early(&String::from_utf8_lossy(&b));
         let first = v.iter().min_by_key(|h| h.kind);
         Ok(first.map(|h| format!("has {} in line {}{}", h.what, h.line, if v.len() > 1 { ", and more" } else { "" })))
     }

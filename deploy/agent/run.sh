@@ -45,13 +45,13 @@ shift
 work=$(mktemp -d "${TMPDIR:-/tmp}/ord-agent.XXXXXX")
 id=$(basename "$work" | tr . - | tr '[:upper:]' '[:lower:]')-$$
 mkdir "$work/slice" "$work/proxy"
-stored=''
+stored='' told=''
 clean() {
   docker rm -f "$id" "$id-door" "$id-proxy" >/dev/null 2>&1 || true
   docker volume rm "$id" >/dev/null 2>&1 || true
   if [ -n "$stored" ]; then
     chmod -R u+w "$work" && rm -rf "$work"
-  else
+  elif [ -z "$told" ]; then
     echo "The folder $work/slice was kept. To try again: ord push $work/slice" >&2
   fi
 }
@@ -91,7 +91,8 @@ docker run --rm --name "$id" "${net[@]}" --user "$(id -u):$(id -g)" \
   -v "$work/slice:/work" -w /work ${options[@]+"${options[@]}"} "$image" "$@" || status=$?
 
 # Out here, with the rights that the folder was mounted with.
-# It removes the folder only if nothing in it would be lost.
+# It says what it did. It removes the folder only if nothing in it would be lost.
+told=yes
 ord push "$work/slice" --remove || status=1
 [ -e "$work/slice" ] || stored=yes
 exit "$status"

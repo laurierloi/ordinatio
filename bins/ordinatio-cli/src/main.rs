@@ -1211,26 +1211,27 @@ fn left_behind(root: &Path, state: &MountState) -> Vec<String> {
 fn remove_folder(root: &Path, file: &StateFile, r: &Report, out: &mut Output) -> Result<(), Fail> {
     let state = file.load().ok_or_else(|| problem("NotMounted", "The mount state is gone.", "Its file was deleted.", "Mount the slice again"))?;
     let left = left_behind(root, &state);
-    let kept = !(r.errors.is_empty() && r.conflicts.is_empty() && left.is_empty());
-    if let Json::Obj(o) = &mut out.json {
-        o.push(("folder_kept".into(), Json::Bool(kept)));
-        o.push(("not_sent".into(), strs(&left)));
-    }
-    if !kept {
+    let whole = r.errors.is_empty() && r.conflicts.is_empty() && left.is_empty();
+    let mut kept = !whole;
+    if whole {
         // The mount is forgotten first. If only a part can be removed, a later push must not
         // take the missing files for deleted ones.
         file.remove();
-        fs::remove_dir_all(root).map_err(|e| {
-            problem(
-                "NotRemoved",
-                format!("{} was removed only in part.", root.display()),
-                format!("Everything in it is stored, and it is no longer a mounted folder. The system says: {e}"),
-                "Delete what is left of it yourself",
-            )
-        })?;
+        if let Err(e) = fs::remove_dir_all(root) {
+            kept = true;
+            out.code = 1;
+            out.text.push_str(&format!(
+                "The folder {} was removed only in part ({e}). Everything in it is stored, and it is no longer a mounted folder.\nFix: Delete what is left of it yourself\n",
+                root.display()
+            ));
+        }
     } else {
         list(&mut out.text, "not sent", &left);
         out.text.push_str(&format!("The folder {} was kept, because not everything in it was sent.\n", root.display()));
+    }
+    if let Json::Obj(o) = &mut out.json {
+        o.push(("folder_kept".into(), Json::Bool(kept)));
+        o.push(("not_sent".into(), strs(&left)));
     }
     Ok(())
 }

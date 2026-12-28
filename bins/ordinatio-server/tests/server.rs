@@ -380,6 +380,23 @@ fn a_slice_is_a_wall() {
     }
 }
 
+/// Whoever answers for a text names the versions that they were shown.
+#[test]
+fn answering_for_a_text_names_its_version() {
+    let Some(w) = World::start(false, "") else { return };
+    let me = w.as_(ME);
+    let old = w.save(ME, "work/plan.md", "Limit 5.\n");
+    let new = w.save(ME, "work/inbox/proposals/plan.md", "Limit 6.\n");
+    let accept = |version: Option<String>| {
+        me.post(
+            "/v1/documents/accept",
+            &obj(vec![("what", s(text(&new, "uri"))), ("into", s(text(&old, "uri"))), ("version", version.to_json()), ("attest_trust", Json::Bool(true))]),
+        )
+    };
+    assert_eq!(accept(None).unwrap_err().error.code, "VersionConflict");
+    accept(Some(format!("{}.{}", text(&new, "version_id"), text(&old, "version_id")))).unwrap();
+}
+
 /// What the network hears of a deleted document, of a very long text, and of failures.
 #[test]
 fn nothing_leaks_at_the_edges() {

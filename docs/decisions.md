@@ -138,7 +138,7 @@ untouched and reported. Headings are recognized in the `#` style only.
 - **Only Markdown can be accepted into another document** (`--into`).
 - **Names that start with a dot are settings.** `.claude/settings.json` can start programs, and so can many others, so
   there is no list of them. A mounted folder never holds such a file from the Scriptorium, whoever stored it, and one that a program
-  makes there stays local: `ord push` names it, and a folder that would be removed is kept, as it is for any other file that was not stored. A document that seems to have been moved to such a name is not deleted. Elsewhere, only a person can store one. Other names that programs follow by themselves, such as
+  makes there stays local: `ord push` names it, and a folder that would be removed is kept, as it is for any other file that was not stored. Only what someone writes into a generated file, such as `_index.md`, is replaced. A document that seems to have been moved to such a name is not deleted. Elsewhere, only a person can store one. Other names that programs follow by themselves, such as
   `CLAUDE.md`, belong in `attest_globs`.
 - **`read_only` and `writable`** in `identities/` limit what a principal changes. They belong to the principal and not to
   the slice, since an agent could mount another slice. What `read_only` says of a file also holds for its description. With `writable`, the description needs a pattern too. Proposals stay possible.
@@ -147,8 +147,8 @@ untouched and reported. Headings are recognized in the `#` style only.
 - **Hidden text is shown, not judged.** Invisible characters are refused under `attest_globs`, and marked elsewhere.
   Joined emoji, flags, and the marks that Persian, Hebrew or Indian scripts need are let through, one at a time and only where
   they have an effect. Soft hyphens and rare variants of Chinese characters count as invisible too.
-  Only the first 256 KB of a text are searched, so that nobody has to wait for the digest. A longer one is refused under
-  `attest_globs`, and marked elsewhere. Comments and outside images give a warning, for the usual ways to write them; a renderer may know others. Whether a visible sentence is meant to mislead
+  Saving and `ord lint` search the whole text. The digest searches the first 256 KB of each, so that nobody has to wait for it,
+  and marks a longer one. Comments and outside images give a warning, for the usual ways to write them; a renderer may know others. Whether a visible sentence is meant to mislead
   an agent is for the reader to say.
 - **`policy.max_waiting_proposals`** (20) limits how many proposals of one agent wait at a time. `ord digest` shows
   at most five proposals of each agent.

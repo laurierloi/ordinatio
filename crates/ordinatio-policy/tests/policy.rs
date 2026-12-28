@@ -464,9 +464,11 @@ fn searching_long_texts_stays_quick() {
         ordinatio_policy::reveal(&text);
         assert!(start.elapsed().as_secs() < 3, "{:?} takes too long", text.chars().take(5).collect::<String>());
     }
-    // And there is an end to it, which is told.
+    // For a list, there is an end to it, which is told.
     let long = "word ".repeat(100_000) + "\u{200B}";
-    assert_eq!(find_hidden(&long).iter().map(|h| h.kind).collect::<Vec<_>>(), [HiddenKind::Unsearched]);
+    let kinds = |v: Vec<ordinatio_policy::Hidden>| v.iter().map(|h| h.kind).collect::<Vec<_>>();
+    assert_eq!(kinds(find_hidden(&long)), [HiddenKind::Invisible]);
+    assert_eq!(kinds(ordinatio_policy::find_hidden_early(&long)), [HiddenKind::Unsearched]);
     assert!(ordinatio_policy::reveal(&long).ends_with("<U+200B>"));
 }
 

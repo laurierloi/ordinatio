@@ -139,14 +139,15 @@ impl<B: Backend> Engine<B> {
     pub fn accept_into(&self, ctx: &CallerContext, proposal: &str, target: &str, version: Option<&str>, attest: bool) -> CpResult<CommitResponse> {
         let _l = self.lock().map_err(store_error)?;
         let (p, d) = (self.find(ctx, proposal)?, self.find(ctx, target)?);
-        if let Some(v) = version {
+        if version.is_some() || attest {
+            let v = version.unwrap_or_default();
             let both = format!("{}.{}", p.current_version_id, d.current_version_id);
             // Whoever answers for the text was shown both.
             if v != both && (attest || v != p.current_version_id) {
                 return Err(ControlPlaneError::conflict(ErrorPayload::new(
                     "VersionConflict",
                     "Nothing was accepted, because the proposal or the document is not the one that was shown.",
-                    "One of them changed since, or `--version` names only one of them.",
+                    "One of them changed since, or `--version` does not name both of them.",
                     format!("Read them again: ord promote {} --into {}{}", p.uri, d.uri, if attest { " --attest-trust" } else { "" }),
                 )));
             }
