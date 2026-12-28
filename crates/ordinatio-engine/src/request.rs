@@ -42,9 +42,61 @@ fn refused(why: impl Into<String>) -> ControlPlaneError {
     unprocessable("BadRequest", "This cannot be asked for.", why, format!("ord request \"<why>\" -- <{}> <uri> <options>", REQUESTABLE.join("|")))
 }
 
+/// The options that a request may use: those with a value, and those without. Others would
+/// change nothing, such as `--dry-run`, or mislead whoever approves.
+fn options_of(cmd: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match cmd {
+        "promote" => (&["--to", "--type", "--domain", "--path", "--into", "--version"], &["--derived", "--attest-trust"]),
+        "restore" => (&["--version"], &[]),
+        "share" => (&["--with"], &["--write", "--recursive", "--yes", "--link"]),
+        "unshare" => (&["--with"], &["--recursive", "--link"]),
+        "purge" => (&[], &["--confirm"]),
+        "hold" | "pin" => (&[], &["--off"]),
+        _ => (&[], &[]),
+    }
+}
+
+/// Reads the options after `<command> <target>` as the command itself will. Anything that could
+/// be read in two ways is refused.
+fn options(args: &[String]) -> CpResult<Vec<(&str, &str)>> {
+    let (valued, flags) = options_of(&args[0]);
+    let mut out: Vec<(&str, &str)> = Vec::new();
+    let mut it = args[2..].iter();
+    while let Some(a) = it.next() {
+        let (name, value) = a.split_once('=').map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
+        let value = if flags.contains(&name) && value.is_none() {
+            ""
+        } else if valued.contains(&name) {
+            value
+                .or_else(|| it.next().map(String::as_str))
+                .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                .ok_or_else(|| refused(format!("`{name}` needs a value.")))?
+        } else {
+            return Err(refused(format!("`{a}` cannot be part of `{}` here.", args[0])));
+        };
+        // The last one would count, and the person would read about the first.
+        if name != "--with" && out.iter().any(|(n, _)| *n == name) {
+            return Err(refused(format!("`{name}` is there twice.")));
+        }
+        out.push((name, value));
+    }
+    Ok(out)
+}
+
+/// The value of an option, or an empty text for one that takes none.
 fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    let i = args.iter().position(|a| a.strip_prefix(name).is_some_and(|r| r.is_empty() || r.starts_with('=')))?;
-    args[i].split_once('=').map(|x| x.1).or_else(|| args.get(i + 1).map(String::as_str))
+    if args.len() < 2 || args[0] == "action" {
+        return None;
+    }
+    options(args).ok()?.into_iter().find(|(n, _)| *n == name).map(|(_, v)| v)
+}
+
+/// The documents that a command names.
+pub fn documents_of(args: &[String]) -> Vec<&str> {
+    match args {
+        [cmd, about, ..] if cmd != "action" => std::iter::once(about.as_str()).chain(option(args, "--into")).collect(),
+        _ => vec![],
+    }
 }
 
 /// The command as someone would type it.
@@ -92,11 +144,14 @@ impl<B: Backend> Engine<B> {
         let Some(target) = args.get(1).filter(|a| !a.starts_with('-')).cloned() else {
             return Err(refused(format!("What it is about must come right after `{cmd}`.")));
         };
-        // The last one would count, and the person would read about the first.
-        let twice = |n: &str| args.iter().filter(|a| a.split('=').next() == Some(n)).count() > 1;
-        if let Some(n) = ["--into", "--path", "--to", "--type", "--version"].iter().find(|n| cmd != "action" && twice(n)) {
-            return Err(refused(format!("`{n}` is there twice.")));
+        if cmd != "action" {
+            options(&args)?;
         }
+        let add = |args: &mut Vec<String>, flag: &str| {
+            if option(args, flag).is_none() {
+                args.push(flag.to_owned());
+            }
+        };
         match cmd.as_str() {
             "action" => {
                 if !self.cfg.actions.contains_key(&target) {
@@ -107,18 +162,23 @@ impl<B: Backend> Engine<B> {
             "promote" => {
                 let d = self.find(ctx, &target)?;
                 args[1] = d.uri.to_string();
-                let steers = match (option(&args, "--into"), option(&args, "--path")) {
-                    (Some(into), _) => self.cfg.needs_attestation(&self.find(ctx, into)?.path),
-                    (None, Some(p)) => self.cfg.needs_attestation(&nfc::nfc_lower(p)),
-                    (None, None) => {
-                        let derived = args.iter().any(|a| a == "--derived");
-                        let p = self.promotion_path(&d, option(&args, "--type").unwrap_or(&d.doc_type), !derived);
-                        p.is_ok_and(|p| self.cfg.needs_attestation(&nfc::nfc_lower(&p)))
+                // Others may read the request, and a path can say too much.
+                if let Some(into) = option(&args, "--into").map(str::to_owned) {
+                    let u = self.find(ctx, &into)?.uri.to_string();
+                    let at = args.iter().rposition(|a| *a == into || a.strip_prefix("--into=") == Some(&into)).unwrap_or(1);
+                    args[at] = if args[at] == into { u } else { format!("--into={u}") };
+                } else {
+                    if !matches!(option(&args, "--to"), Some("working" | "canonical")) {
+                        return Err(refused("`--to working`, `--to canonical` or `--into <uri>` is missing."));
                     }
-                };
+                    let (domain, kind) = (option(&args, "--domain").unwrap_or(&d.domain), option(&args, "--type").unwrap_or(&d.doc_type));
+                    if d.uri.relocated(domain, kind).is_none() || !self.cfg.domains.contains_key(domain) {
+                        return Err(refused(format!("`{domain}` or `{kind}` is not a valid name.")));
+                    }
+                }
                 // Whoever approves this answers for the text, so the command says so.
-                if steers && d.source_trust != SourceTrust::HumanAuthored && !args.iter().any(|a| a == "--attest-trust") {
-                    args.push("--attest-trust".into());
+                if self.steers(ctx, &args)? && d.source_trust != SourceTrust::HumanAuthored {
+                    add(&mut args, "--attest-trust");
                 }
                 match option(&args, "--version") {
                     None => args.extend(["--version".into(), d.current_version_id]),
@@ -126,19 +186,64 @@ impl<B: Backend> Engine<B> {
                     Some(_) => return Err(stale(Some(&d.current_version_id))),
                 }
             }
-            // A folder has no address.
             _ => {
-                if let Ok(d) = self.find_any(ctx, &target) {
-                    args[1] = d.uri.to_string();
+                match self.find_any(ctx, &target) {
+                    Ok(d) => {
+                        args[1] = d.uri.to_string();
+                        if cmd == "restore" && d.deleted_at.is_none() && option(&args, "--version").is_none() {
+                            return Err(refused("The document is not deleted, so `--version <id>` has to name an older text."));
+                        }
+                    }
+                    // A folder has no address.
+                    Err(e) => {
+                        let (domain, folder) = target.split_once('/').unwrap_or((&target, ""));
+                        let include = if folder.is_empty() { vec![] } else { vec![format!("{}/**", nfc::nfc_lower(folder.trim_end_matches('/')))] };
+                        let f = SliceFilter { include, ..Default::default() };
+                        let known = option(&args, "--recursive").is_some()
+                            && self.store.query_slice(ctx, &f, self.now()).map_err(store_error)?.iter().any(|d| d.domain == domain);
+                        if !known {
+                            return Err(e);
+                        }
+                    }
+                }
+                // The approval is the confirmation that these ask for.
+                match cmd.as_str() {
+                    "share" if option(&args, "--recursive").is_some() => add(&mut args, "--yes"),
+                    "purge" => add(&mut args, "--confirm"),
+                    _ => {}
                 }
             }
         }
         Ok(args)
     }
 
+    /// Whether others will follow the text that a command puts somewhere.
+    fn steers(&self, ctx: &CallerContext, args: &[String]) -> CpResult<bool> {
+        let d = self.find_any(ctx, &args[1])?;
+        let path = match (option(args, "--into"), option(args, "--path")) {
+            _ if args[0] != "promote" => d.path,
+            (Some(into), _) => self.find(ctx, into)?.path,
+            (None, Some(p)) => p.to_owned(),
+            (None, None) => match self.promotion_path(&d, option(args, "--type").unwrap_or(&d.doc_type), option(args, "--derived").is_none()) {
+                Ok(p) => p,
+                Err(_) => return Ok(false),
+            },
+        };
+        Ok(self.cfg.needs_attestation(&nfc::nfc_lower(&path)))
+    }
+
+    /// What a recursive share would cover now, one line for each document.
+    fn covers(&self, ctx: &CallerContext, args: &[String]) -> CpResult<String> {
+        let with = options(args)?.into_iter().filter(|(n, _)| *n == "--with").map(|(_, w)| self.grantee(w)).collect::<CpResult<Vec<_>>>()?;
+        let r = self.share(ctx, &args[1], &with, option(args, "--write").is_some(), true, false)?;
+        Ok(r.changed.iter().map(|i| format!("{}\n", i.path)).collect())
+    }
+
     /// The configuration decides about its own actions. About the commands of `ord`, this does.
-    fn risk(&self, args: &[String]) -> (Risk, String) {
-        let has = |n: &str| args.iter().any(|a| a == n);
+    /// Only what is listed as low is low.
+    fn risk(&self, ctx: &CallerContext, args: &[String]) -> (Risk, String) {
+        let has = |n: &str| option(args, n).is_some();
+        let steers = || self.steers(ctx, args).unwrap_or(true);
         let (risk, why) = match args[0].as_str() {
             "action" => match args.get(1).and_then(|a| self.cfg.actions.get(a)) {
                 Some(a) => return (a.risk, a.description.clone()),
@@ -146,11 +251,15 @@ impl<B: Backend> Engine<B> {
             },
             "purge" => (Risk::High, "The document and its history are gone for good"),
             "share" => (Risk::High, "Whoever can read it may keep a copy"),
+            "promote" if has("--derived") => (Risk::High, "It makes a copy that everyone can read, and they may keep it"),
+            "promote" if has("--domain") => (Risk::High, "Other people may read it there, and keep a copy"),
             "hold" if has("--off") => (Risk::High, "The document can expire and be erased"),
             "promote" if has("--attest-trust") => (Risk::High, "You answer for the text, and others follow it"),
             "promote" if option(args, "--to") == Some(Tier::Canonical.as_str()) => (Risk::High, "Others rely on accepted documents"),
             "promote" if option(args, "--into").is_some() => (Risk::High, "It replaces the text of a document. `ord restore` brings the old one back"),
-            _ => (Risk::Low, "Another command can take it back"),
+            "promote" | "restore" if steers() => (Risk::High, "Others follow this text"),
+            "promote" | "restore" | "hold" | "pin" | "unshare" => (Risk::Low, "Another command can take it back"),
+            _ => (Risk::High, "It is not known what this does"),
         };
         (risk, why.into())
     }
@@ -210,7 +319,7 @@ impl<B: Backend> Engine<B> {
             Err(e) => problem = Some(*e.error),
         }
         let known = command.first().is_some_and(|c| REQUESTABLE.contains(&c.as_str()));
-        let (risk, risk_why) = if known { self.risk(&command) } else { (Risk::High, "It is not a command that can be asked for".into()) };
+        let (risk, risk_why) = if known { self.risk(ctx, &command) } else { (Risk::High, "It is not a command that can be asked for".into()) };
         let read = |what: &str| -> Option<String> {
             let d = self.find_any(ctx, what).ok()?;
             if let Some(v) = option(&command, "--version").filter(|_| command[0] == "restore") {
@@ -219,12 +328,24 @@ impl<B: Backend> Engine<B> {
             let t = String::from_utf8(self.text_for(ctx, &d, &d.blob_sha256).ok()?.0).ok()?;
             Some(reveal(&t))
         };
-        let about = command.get(1).filter(|_| known && command[0] != "action");
         // If one of these documents changes, the person has to look again.
         let mut version_id = d.current_version_id.clone();
-        for a in about.into_iter().map(String::as_str).chain(option(&command, "--into")) {
+        let about = if known { documents_of(&command) } else { vec![] };
+        for a in &about {
             if let Ok(d) = self.find_any(ctx, a) {
                 version_id.push_str(&format!(".{}", &d.current_version_id[d.current_version_id.len().saturating_sub(8)..]));
+            }
+        }
+        let mut text = about.first().and_then(|a| read(a));
+        if known && command[0] == "share" && option(&command, "--recursive").is_some() && problem.is_none() {
+            match self.covers(ctx, &command) {
+                Ok(t) => {
+                    version_id.push_str(&format!(".{}", &sha256::sha256_hex(t.as_bytes())[..8]));
+                    text = Some(format!("{}\n\nEverything that would be shared now:\n{}", text.unwrap_or_default(), reveal(&t)));
+                }
+                // Whoever asks may not share, but whoever decides must see this.
+                Err(e) if ctx.kind == PrincipalKind::Human => problem = Some(*e.error),
+                Err(_) => {}
             }
         }
         // The first version says who asked. A later one could have been saved by someone else.
@@ -234,12 +355,13 @@ impl<B: Backend> Engine<B> {
             version_id,
             path: views::full_path(d),
             by: by.map_or_else(|| d.owner_id.clone(), |v| v.author_id),
-            text: about.and_then(|a| read(a)),
+            text,
             replaces: option(&command, "--into").and_then(read),
             risk: risk.to_string(),
             risk_why,
             reason: reveal(body.trim()),
-            command: command.iter().map(|a| reveal(a)).collect(),
+            // In a list, one request must not look like two.
+            command: command.iter().map(|a| reveal(a).replace('\n', "<U+000A>").replace('\t', "<U+0009>")).collect(),
             problem,
         })
     }

@@ -47,8 +47,8 @@ id=$(basename "$work" | tr . - | tr '[:upper:]' '[:lower:]')-$$
 mkdir "$work/slice" "$work/proxy"
 stored=''
 clean() {
-  docker rm -f "$id" "$id-proxy" >/dev/null 2>&1 || true
-  docker network rm "$id" >/dev/null 2>&1 || true
+  docker rm -f "$id" "$id-door" "$id-proxy" >/dev/null 2>&1 || true
+  docker volume rm "$id" >/dev/null 2>&1 || true
   if [ -n "$stored" ]; then
     chmod -R u+w "$work" && rm -rf "$work"
   else
@@ -60,29 +60,32 @@ trap 'exit 130' INT TERM
 
 ord mount "$slice" "$work/slice" --as "$agent" >&2
 
-net=none
+# There is no name server, because looking up a name can carry data out.
+net=(--network none --dns 127.0.0.1)
 if [ ${#hosts[@]} -gt 0 ]; then
   cp "$here/proxy.py" "$work/proxy/"
   chmod -R a+rX "$work/proxy"
   chmod a+x "$work"
-  # An internal network has no route out. Only the proxy is in both.
-  docker network create --internal "$id" >/dev/null
-  docker create --name "$id-proxy" --cap-drop ALL --security-opt no-new-privileges --read-only \
-    --user 65534:65534 -v "$work/proxy:/proxy:ro" python:3.13-alpine python -I /proxy/proxy.py "${hosts[@]}" >/dev/null
-  docker network connect "$id" "$id-proxy"
-  docker start "$id-proxy" >/dev/null
-  for _ in $(seq 50); do
-    docker exec "$id-proxy" python -c 'import socket; socket.create_connection(("127.0.0.1", 8888))' 2>/dev/null && break
+  # The agent has no network even now, since every Docker network can also reach this computer.
+  # It shares an empty one with a door, which passes everything through a socket file to the
+  # proxy. Only the proxy is in a network. The agent does not get the file.
+  docker volume create "$id" >/dev/null
+  small=(-d --cap-drop ALL --security-opt no-new-privileges --read-only --user 65534:65534
+    -v "$id:/tmp" -v "$work/proxy:/proxy:ro")
+  docker run --name "$id-proxy" "${small[@]}" python:3.13-alpine python -I /proxy/proxy.py "${hosts[@]}" >/dev/null
+  docker run --name "$id-door" "${small[@]}" "${net[@]}" python:3.13-alpine python -I /proxy/proxy.py --door >/dev/null
+  ready=''
+  for _ in $(seq 100); do
+    if docker exec "$id-door" python -c 'import os, socket; socket.create_connection(("127.0.0.1", 8888)); os.stat("/tmp/proxy")' 2>/dev/null; then ready=yes; break; fi
     sleep 0.1
   done
-  net=$id
-  proxy=http://$(docker inspect -f "{{(index .NetworkSettings.Networks \"$id\").IPAddress}}" "$id-proxy"):8888
-  for v in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do options+=(-e "$v=$proxy"); done
+  [ -n "$ready" ] || { echo "The proxy did not start." >&2; docker logs "$id-proxy" >&2; docker logs "$id-door" >&2; exit 1; }
+  net=(--network "container:$id-door")
+  for v in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do options+=(-e "$v=http://127.0.0.1:8888"); done
 fi
 
-# There is no name server either, because looking up a name can carry data out.
 status=0
-docker run --rm --name "$id" --network "$net" --dns 127.0.0.1 --user "$(id -u):$(id -g)" \
+docker run --rm --name "$id" "${net[@]}" --user "$(id -u):$(id -g)" \
   --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 4g --read-only \
   --tmpfs /tmp:exec,mode=1777 --tmpfs /home/agent:exec,mode=1777 -e HOME=/home/agent -e LANG=C.UTF-8 \
   -v "$work/slice:/work" -w /work ${options[@]+"${options[@]}"} "$image" "$@" || status=$?

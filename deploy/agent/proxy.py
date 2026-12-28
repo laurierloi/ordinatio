@@ -1,9 +1,11 @@
 """The only way out for an agent's container: passes on HTTPS to the hosts it is started with.
 
-It sees names, but not what is said: the connection stays encrypted from end to end.
+It sees names, but not what is said: the connection stays encrypted from end to end. With
+`--door`, it only passes on every connection to the proxy, through a socket file.
 """
 import asyncio, re, sys
 
+SOCKET = "/tmp/proxy"
 ALLOWED = {h.lower() for h in sys.argv[1:]}
 
 
@@ -37,8 +39,20 @@ async def serve(reader, writer):
     writer.close()
 
 
+async def door(reader, writer):
+    try:
+        far_reader, far_writer = await asyncio.open_unix_connection(SOCKET)
+        await asyncio.gather(pump(reader, far_writer), pump(far_reader, writer))
+    except OSError:
+        writer.close()
+
+
 async def main():
-    async with await asyncio.start_server(serve, "0.0.0.0", 8888) as server:
+    if sys.argv[1:] == ["--door"]:
+        start = asyncio.start_server(door, "127.0.0.1", 8888)
+    else:
+        start = asyncio.start_unix_server(serve, SOCKET)
+    async with await start as server:
         await server.serve_forever()
 
 

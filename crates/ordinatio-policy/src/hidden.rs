@@ -25,47 +25,81 @@ fn is_rtl(c: char) -> bool {
     matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}')
 }
 
-/// Byte positions of characters that nobody sees. Those that ordinary writing needs, as in
-/// joined emoji, flags, Persian or Hebrew, do not count.
+/// Scripts in which U+200C and U+200D change how the letters around them are joined.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{620}'..='\u{8FF}' | '\u{900}'..='\u{DFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17B3}' | '\u{17B6}'..='\u{17FF}')
+}
+
+fn is_emoji(c: char) -> bool {
+    matches!(c, '\u{A9}' | '\u{AE}' | '\u{203C}' | '\u{2049}' | '\u{2122}'..='\u{27BF}' | '\u{2900}'..='\u{2BFF}' | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}' | '\u{1F000}'..='\u{1FAFF}')
+        && c != '\u{2800}'
+}
+
+/// The flags of England, Scotland and Wales, which spell their region with invisible letters.
+const FLAGS: [&str; 3] = [
+    "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+    "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+    "\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}",
+];
+
+/// Byte positions of characters that nobody sees: those that Unicode lets a program ignore,
+/// control characters, and a few that look like nothing. The few places where ordinary writing
+/// needs one do not count, and are drawn so narrowly that a run of them always counts.
 fn invisible(text: &str) -> Vec<(usize, char)> {
     let mut out = Vec::new();
     for line in text.split_inclusive('\n') {
         let base = line.as_ptr() as usize - text.as_ptr() as usize;
-        let rtl = line.chars().any(is_rtl);
-        let (mut before, mut flag) = (None, false);
+        let (mut before, mut skip) = (None, 0);
         let mut it = line.char_indices().peekable();
         while let Some((i, c)) = it.next() {
+            if let Some(f) = FLAGS.iter().find(|f| line[i..].starts_with(**f)) {
+                skip = i + f.len();
+            }
+            if i < skip {
+                before = Some(c);
+                continue;
+            }
             let after = it.peek().map(|x| x.1);
-            let plain = |x: Option<char>| x.is_none_or(|x| x.is_ascii());
+            let both = |f: fn(char) -> bool| before.is_some_and(f) && after.is_some_and(f);
             let hidden = match c {
                 '\t' | '\n' => false,
                 '\r' => after != Some('\n'),
                 '\0'..='\u{1F}' | '\u{7F}'..='\u{9F}' => true,
-                // The flags of England, Scotland and Wales are spelled with these.
-                '\u{E0020}'..='\u{E007F}' => !flag,
-                '\u{200C}' | '\u{200D}' => plain(before) || plain(after),
-                '\u{200E}' | '\u{200F}' | '\u{61C}' => !rtl,
-                '\u{FE00}'..='\u{FE0F}' => plain(before) && !matches!(before, Some('0'..='9' | '#' | '*')) || matches!(before, Some('\u{FE00}'..='\u{FE0F}')),
-                '\u{E0100}'..='\u{E01EF}' => {
-                    !before.is_some_and(|b| matches!(b, '\u{2E80}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}'))
+                '\u{200C}' => !both(joins),
+                // Joined emoji can have a sign for colors between them.
+                '\u{200D}' => !both(joins) && !(before.is_some_and(|b| is_emoji(b) || b == '\u{FE0F}') && after.is_some_and(is_emoji)),
+                // Between two letters of one direction, these change nothing.
+                '\u{200E}' | '\u{200F}' | '\u{61C}' => {
+                    let mark = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{61C}');
+                    let one_way = both(char::is_alphanumeric) && before.is_some_and(is_rtl) == after.is_some_and(is_rtl);
+                    !line.chars().any(|c| is_rtl(c) && !mark(c)) || one_way || before.is_some_and(mark) || after.is_some_and(mark)
                 }
+                '\u{FE0E}' | '\u{FE0F}' => !before.is_some_and(|b| is_emoji(b) || matches!(b, '0'..='9' | '#' | '*')),
                 '\u{FEFF}' => base + i > 0,
-                '\u{180E}'
+                '\u{AD}'
+                | '\u{34F}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
                 | '\u{200B}'
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
-                | '\u{115F}'
-                | '\u{1160}'
+                | '\u{2800}'
                 | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0D}'
                 | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{E0000}'..='\u{E001F}' => true,
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D159}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}' => true,
                 _ => false,
             };
             if hidden {
                 out.push((base + i, c));
             }
-            flag = c == '\u{1F3F4}' || flag && matches!(c, '\u{E0020}'..='\u{E007E}');
             before = Some(c);
         }
     }

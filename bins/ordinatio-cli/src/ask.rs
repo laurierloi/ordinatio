@@ -5,8 +5,8 @@ use crate::args::{Args, usage};
 use crate::instance::{Fail, io_problem, problem};
 use crate::{Global, Out, Output, clean, cp, done, obj, run, validate};
 use ordinatio_config::Config;
-use ordinatio_core::PrincipalKind;
 use ordinatio_core::json::{Json, JsonCodec};
+use ordinatio_core::{ErrorPayload, PrincipalKind};
 use ordinatio_engine::{RequestView, command_line};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -21,18 +21,42 @@ pub trait Requests {
     fn approve(&self, what: &str, version: &str) -> Result<RequestView, Fail>;
 }
 
+/// Some commands exist only with a team server.
+fn not_here(command: &[String]) -> Option<ErrorPayload> {
+    let what = if command.first().is_some_and(|c| c == "purge") {
+        "`ord purge`"
+    } else if command.first().is_some_and(|c| c.ends_with("share")) && command.iter().any(|a| a == "--link") {
+        "`--link`"
+    } else {
+        return None;
+    };
+    Some(ErrorPayload::new("NotHere", format!("{what} needs a team server."), "This is a synced folder.", "ord help"))
+}
+
+fn here(mut v: RequestView) -> RequestView {
+    v.problem = v.problem.or_else(|| not_here(&v.command));
+    v
+}
+
 impl Requests for crate::Session {
     fn ask(&self, command: &[String], why: &str) -> Result<(String, RequestView), Fail> {
+        if let Some(p) = not_here(command) {
+            return Err(p.boxed());
+        }
         let (path, r) = self.e.request(&self.ctx, command, why).map_err(cp)?;
         Ok((path, self.e.request_view(&self.ctx, &r.uri.to_string()).map_err(cp)?))
     }
     fn all(&self) -> Result<Vec<RequestView>, Fail> {
-        self.e.requests(&self.ctx).map_err(cp)
+        Ok(self.e.requests(&self.ctx).map_err(cp)?.into_iter().map(here).collect())
     }
     fn one(&self, what: &str) -> Result<RequestView, Fail> {
-        self.e.request_view(&self.ctx, what).map_err(cp)
+        self.e.request_view(&self.ctx, what).map(here).map_err(cp)
     }
     fn approve(&self, what: &str, version: &str) -> Result<RequestView, Fail> {
+        // Closing a request that cannot run would lose the decision.
+        if let Some(p) = self.one(what)?.problem {
+            return Err(p.boxed());
+        }
         self.e.approve(&self.ctx, what, version).map_err(cp)
     }
 }
@@ -69,7 +93,10 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
     a.at_most(1)?;
     let Some(what) = a.positional.first() else {
         let all = at.all()?;
-        let line = |v: &RequestView| format!("{}\n    by {}, risk {}: {}\n    ord approve {}\n", command_line(&v.command), v.by, v.risk, v.risk_why, v.uri);
+        let line = |v: &RequestView| {
+            let next = if v.problem.is_some() { "It cannot be approved. See why: " } else { "" };
+            format!("{}\n    by {}, risk {}: {}\n    {next}ord approve {}\n", command_line(&v.command), v.by, v.risk, v.risk_why, v.uri)
+        };
         let t = if all.is_empty() { "Nothing waits for your approval.\n".into() } else { all.iter().map(line).collect::<String>() };
         return done(t, all.to_json());
     };

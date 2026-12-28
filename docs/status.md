@@ -73,7 +73,7 @@ allows 250 ms). Saving over HTTP takes about 10 ms for each document.
 | Questions as searches (FR-11) | The store contract on both databases. Sixteen questions about these documents must find at least 13 answers among the first five results. On 28 December 2026 all 16 did, with both. |
 | Requests that a person approves, and processes that start that way | `a_person_approves_what_an_agent_asks_for`, `an_approved_action_runs_once_and_clean`, `working_with_a_server` |
 | Limits for agents: instruction files, read-only documents, hidden text, trust, waiting proposals | `bins/ordinatio-cli/tests/safety.rs`, `hidden_text_is_found`. Each test plays an agent that has been misled. |
-| An agent in a container | `deploy/agent/test.sh`, on GitHub with every change. It plays a hostile agent in a small image. Nobody has built `deploy/agent/Dockerfile` or run Claude Code in it yet. |
+| An agent in a container | `deploy/agent/test.sh`, on GitHub with every change. It plays a hostile agent in a small image. The image with Claude Code is built there too, but nobody has worked with Claude Code in it yet. |
 | Links that open without signing in | `links_open_without_signing_in`, `working_with_a_server` |
 
 ## Tests under bad conditions

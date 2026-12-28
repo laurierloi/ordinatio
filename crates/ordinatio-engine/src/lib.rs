@@ -32,7 +32,7 @@ pub use maintain::{Finding, Severity};
 pub use migrate::Migrated;
 pub use ordinatio_parser::ignore;
 pub use promote::Resolution;
-pub use request::{REQUESTABLE, RequestView, command_line};
+pub use request::{REQUESTABLE, RequestView, command_line, documents_of};
 pub use share::{Grantee, ShareItem, ShareReport, SharedDocument, Skipped};
 pub use sync::SyncReport;
 #[cfg(feature = "postgres")]

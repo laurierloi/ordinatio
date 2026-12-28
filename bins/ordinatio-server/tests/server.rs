@@ -377,6 +377,12 @@ fn a_slice_is_a_wall() {
     let ask = |d: &Json| a.post("/v1/requests", &obj(vec![("why", s("x")), ("command", vec!["pin".to_owned(), text(d, "uri").to_owned()].to_json())]));
     assert!(ask(&inside).is_ok());
     assert_eq!(status(ask(&outside)), 404);
+    // Not in a second place either. The answer would hold the text.
+    for into in [&["--into", "work/session/out.md"][..], &["--into=work/session/out.md"], &["--into", text(&outside, "uri")]] {
+        let c = ["promote", "work/in.md"].iter().chain(into).map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        let r = a.post("/v1/requests", &obj(vec![("why", s("x")), ("command", c.to_json())]));
+        assert_eq!(status(r), 404, "{into:?}");
+    }
     // Whatever looks at the whole instance is closed.
     for (m, p) in [
         ("GET", "/v1/digest"),

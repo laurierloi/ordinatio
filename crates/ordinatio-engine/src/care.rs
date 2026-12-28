@@ -449,7 +449,11 @@ impl<B: Backend> Engine<B> {
                     .map(|r| DigestItem {
                         what: command_line(&r.command),
                         why: format!("by {}, risk {}: {}", r.by, r.risk, r.risk_why),
-                        command: format!("ord approve {}", r.uri),
+                        command: if r.problem.is_some() {
+                            format!("ord promote {} --reject \"<reason>\"    (it cannot be approved)", r.uri)
+                        } else {
+                            format!("ord approve {}", r.uri)
+                        },
                     })
                     .collect(),
             ),

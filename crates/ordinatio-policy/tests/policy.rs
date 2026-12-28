@@ -437,10 +437,20 @@ fn hidden_text_is_found() {
         ("x\u{FE0F}\u{FE01}\u{FE02}", vec![(Invisible, 1)]),
         ("\u{1b}[8mgone", vec![(Invisible, 1)]),
         ("one\rtwo", vec![(Invisible, 1)]),
+        // A sentence behind a flag, and text spelled with characters that writing sometimes needs.
+        ("🏴\u{E0074}\u{E0068}\u{E0065}\u{E006E}", vec![(Invisible, 1)]),
+        ("🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}\u{E0061}", vec![(Invisible, 1)]),
+        ("می\u{200C}\u{200D}\u{200C}خواهم", vec![(Invisible, 1)]),
+        ("é\u{200D}é", vec![(Invisible, 1)]),
+        ("ש\u{200F}ל", vec![(Invisible, 1)]),
+        ("שלום \u{200F}\u{200E}\u{200F}!", vec![(Invisible, 1)]),
+        ("é\u{FE03}", vec![(Invisible, 1)]),
+        ("葛\u{E0101}", vec![(Invisible, 1)]),
         // What people really write.
         ("\u{feff}start", vec![]),
         ("👩\u{200D}💻 ❤\u{FE0F} 1\u{FE0F}\u{20E3}", vec![]),
         ("🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} wins", vec![]),
+        ("👨🏽\u{200D}🚀 🏳\u{FE0F}\u{200D}🌈 ©\u{FE0F}", vec![]),
         ("می\u{200C}خواهم", vec![]),
         ("שלום\u{200F}!", vec![]),
         // Comments, but neither conditions nor examples in code.
@@ -454,6 +464,9 @@ fn hidden_text_is_found() {
         ("![a](assets/p.png) and [b](https://x.example)", vec![]),
     ] {
         assert_eq!(kinds(t), want, "{t:?}");
+    }
+    for c in ['\u{AD}', '\u{34F}', '\u{17B4}', '\u{2800}', '\u{1D173}', '\u{E0FFF}', '\u{FFF3}', '\u{180B}'] {
+        assert_eq!(kinds(&format!("å{c}å")), vec![(Invisible, 1)], "{c:?}");
     }
     assert_eq!(reveal("a\u{200B}b\u{1b}"), "a<U+200B>b<U+001B>");
 }

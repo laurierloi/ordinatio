@@ -135,7 +135,9 @@ untouched and reported. Headings are recognized in the `#` style only.
 - **A person decides, `ord` does the rest.** For anything that it may not do, an agent runs `ord request`.
   The request is a proposal, so the same limits, rejections and history apply. `ord approve` shows the exact command with the
   text it is about. Approving names the version of the request and of the documents that it names, so none of them can
-  change between reading and deciding. Only a recursive share covers more: look at its preview first. The command then runs once, with the rights of the person.
+  change between reading and deciding. For a recursive share, it also names the list of what would be shared.
+- **A request that could not work is refused at once**, since a failed command would use up the approval. If one
+  still fails, for example because the person lacks a right, the request stays closed. The command then runs once, with the rights of the person.
 - **Accepting works the same way.** `ord promote … --attest-trust` without `--version` only shows the text.
 - **Other processes** are `[[actions]]` in `scriptorium.toml`, each with the hash of its program. Agents can
   ask for one, and it starts when a person approves.
@@ -148,6 +150,8 @@ untouched and reported. Headings are recognized in the `#` style only.
 - **Trust follows the source.** What an agent derives from a document is trusted no more than that
   document. This relies on `derived_from`: an agent that hides its source is not caught.
 - **Hidden text is shown, not judged.** Invisible characters are refused under `attest_globs`, and marked elsewhere.
+  Joined emoji, flags, and the marks that Persian, Hebrew or Indian scripts need are let through, one at a time and only where
+  they have an effect. Soft hyphens and rare variants of Chinese characters count as invisible too.
   Comments and outside images give a warning. Whether a visible sentence is meant to mislead
   an agent is for the reader to say.
 - **`policy.max_waiting_proposals`** (20) limits how many proposals of one agent wait at a time. `ord digest` shows
@@ -169,7 +173,8 @@ untouched and reported. Headings are recognized in the `#` style only.
 - **`ord dream` starts Claude Code without your own settings and connectors**, and passes on only its
   sign-in variables.
 - **`deploy/agent/run.sh` is the wall.** The container holds one mounted slice. It has no `ord`, no sign-in and
-  no network except for the hosts that you allow, by name, through a proxy. Pushing happens outside,
+  no network. The hosts that you allow, by name, are reached through a proxy at the other end of a socket file,
+  because every Docker network would also lead to your own computer. Pushing happens outside,
   with the rights of the agent.
 
 ## Local mode

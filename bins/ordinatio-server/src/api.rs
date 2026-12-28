@@ -387,9 +387,8 @@ impl App {
             }
             // The person who decides sees all of it. Here, only what it is about matters.
             ("POST", "/v1/requests") => match Fields(j).list("command").as_slice() {
-                [cmd, _, ..] if cmd == "action" => Ok(()),
-                [_, about, ..] => own(about),
-                _ => Err(hidden("The document")),
+                command if command.len() < 2 => Err(hidden("The document")),
+                command => ordinatio_engine::documents_of(command).into_iter().try_for_each(own),
             },
             ("POST", "/v1/documents/promote") => {
                 let q: PromoteRequest = decode(j)?;

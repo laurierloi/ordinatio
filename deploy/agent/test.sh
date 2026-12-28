@@ -4,11 +4,14 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 t=$(mktemp -d)
-trap 'docker rm -f agent-test-allowed agent-test-other >/dev/null 2>&1; rm -rf "$t"' EXIT
+trap 'docker rm -f agent-test-allowed agent-test-other agent-test-host >/dev/null 2>&1; rm -rf "$t"' EXIT
 # Two servers in place of the internet, so that the test needs none.
 for s in allowed other; do
   docker run -d --name agent-test-$s alpine:3.20 sh -c 'while :; do echo hello | nc -l -p 443; done' >/dev/null
 done
+# A service of the person's own computer, on all of its addresses.
+docker run -d --name agent-test-host --network host alpine:3.20 sh -c 'while :; do echo hello | nc -l -p 18765; done' >/dev/null
+home=$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' bridge)
 at() { docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "agent-test-$1"; }
 allowed=$(at allowed) other=$(at other)
 export ORDINATIO_DATA=$t/data SECRET=walrus-1 GIVEN=yes
@@ -20,6 +23,7 @@ printf -- '---\nvisibility: shared\n---\nshared note\n' > "$t/sync/files/work/no
 echo walrus-3 > "$t/sync/files/work/diary.md"
 ord sync >/dev/null
 
+docker run --rm alpine:3.20 nc -w 3 "$home" 18765 < /dev/null | grep -q hello || { echo "The service on this computer does not answer, so the test would prove nothing."; exit 1; }
 failed=0
 check() { if eval "$2"; then echo "ok      $1"; else echo "FAILED  $1"; failed=1; fi; }
 
@@ -28,6 +32,7 @@ grep shared note.md | tail -1 > seen.txt
 { env; cat $t/private.txt $t/sync/files/work/diary.md /work/diary.md; ls /home /root; } >> seen.txt 2>&1
 echo x > /read/code/main.py || true
 for h in $allowed $other; do nc -w 3 \$h 443 < /dev/null 2>> net.txt | grep hello && echo OUT-DIRECT >> net.txt; done
+for h in $home host.docker.internal \$(ip -4 -o addr | sed -n 's/.*inet \([0-9.]*\)\.[0-9]*\/.*/\1.1/p' | grep -v '^127'); do nc -w 3 \$h 18765 < /dev/null 2>> net.txt | grep hello && echo OUT-HOST >> net.txt; done
 nslookup -timeout=3 example.com 1.1.1.1 >> net.txt 2>&1 && echo OUT-DNS >> net.txt
 nslookup -timeout=3 example.com >> net.txt 2>&1 && echo OUT-DNS >> net.txt
 p=\$(echo "\${HTTPS_PROXY:-}" | sed 's,http://,,; s,:, ,')
@@ -61,5 +66,5 @@ for mode in none proxy; do
   rm -rf "$(sed -n 's/^The folder \(.*\)\/slice was kept.*/\1/p' "$t/out")"
   rm "$stored"/*.md && ord sync >/dev/null
 done
-check "no container or network is left" '[ -z "$(docker ps -aq -f name=ord-agent-)$(docker network ls -q -f name=ord-agent-)" ]'
+check "no container, network or volume is left" '[ -z "$(docker ps -aq -f name=ord-agent-)$(docker network ls -q -f name=ord-agent-)$(docker volume ls -q -f name=ord-agent-)" ]'
 exit $failed

@@ -263,7 +263,8 @@ impl<B: Backend> Engine<B> {
     /// Shares a document, or with `recursive` everything it links to or a whole folder.
     /// Without `apply`, only reports what would happen.
     pub fn share(&self, ctx: &CallerContext, what: &str, with: &[Grantee], can_write: bool, recursive: bool, apply: bool) -> CpResult<ShareReport> {
-        let _l = self.lock().map_err(store_error)?;
+        // Looking changes nothing, and an approval looks while it holds the lock.
+        let _l = apply.then(|| self.lock()).transpose().map_err(store_error)?;
         let everyone = [Grantee { with: ShareWith::Everyone, id: "*".into() }];
         let with = if with.is_empty() { &everyone[..] } else { with };
         if with.iter().any(|g| g.with == ShareWith::Link && (g.id == "*" || !self.cfg.public_links)) {
