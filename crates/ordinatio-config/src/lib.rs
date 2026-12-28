@@ -7,6 +7,7 @@ pub mod cron;
 pub mod packs;
 pub mod toml;
 
+use ordinatio_core::nfc::nfc_lower;
 use ordinatio_core::*;
 use ordinatio_parser::yaml::{self, Value};
 use ordinatio_parser::{DomainDefaults, LiteralProperty, PathRule, PrefixMap, glob_match};
@@ -55,6 +56,31 @@ pub struct Assets {
 pub struct HookRef {
     pub file: String,
     pub sha256: String,
+}
+
+impl HookRef {
+    /// Reads `<file> sha256:<hash>`, where the file belongs to the repository.
+    fn parse(x: &str) -> Option<Self> {
+        let (f, d) = x.split_once(" sha256:")?;
+        let ok = PathValidator::validate("x", f).is_ok() && sha256::is_sha256_hex(d);
+        ok.then(|| Self { file: f.to_owned(), sha256: d.to_owned() })
+    }
+}
+
+str_enum! {
+    /// What an approval puts at stake. `High` cannot be taken back, or others act on it.
+    pub enum Risk { Low = "low", High = "high" }
+}
+
+/// A process that a person may start, and that agents may ask for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionConfig {
+    pub id: String,
+    pub description: String,
+    pub run: HookRef,
+    /// Variables of the person's environment that the program gets, such as a token.
+    pub env: Vec<String>,
+    pub risk: Risk,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +145,10 @@ pub struct Principal {
     pub identities: BTreeSet<(String, String)>,
     /// Tools that an MCP gateway may offer, as patterns such as `github:get_*`.
     pub tools: BTreeSet<String>,
+    /// Paths that this principal cannot change. Proposals stay possible.
+    pub read_only: Vec<String>,
+    /// If set, the only paths that this principal can change, apart from proposals.
+    pub writable: Vec<String>,
     /// Systems that `connector:export` covers. Empty means all.
     pub export_systems: BTreeSet<String>,
 }
@@ -221,6 +251,12 @@ pub struct Config {
     pub proposal_globs: Vec<String>,
     /// Paths whose text needs a person to vouch for it.
     pub attest_globs: Vec<String>,
+    /// How many proposals of one agent may wait for a decision.
+    pub max_waiting_proposals: usize,
+    /// Folder where agents ask for what only a person may do.
+    pub requests_path: Option<String>,
+    /// Processes of this repository, by name.
+    pub actions: BTreeMap<String, ActionConfig>,
     /// Folder for upstream changes to documents that were customized here.
     pub pack_updates_path: Option<String>,
     /// Folder for documents rewritten by `ord migrate-docs`.
@@ -368,6 +404,11 @@ const VISIBILITIES: &str = "private, scoped or shared";
 const POLICIES: &str = "none, local_only or approved_cloud";
 const TRUSTS: &str = "human_authored, agent_derived, untrusted_external or mixed";
 
+/// Stored paths are lowercase, so a pattern in capitals would silently match nothing.
+fn globs(v: Vec<String>) -> Vec<String> {
+    v.iter().map(|g| nfc_lower(g)).collect()
+}
+
 fn slug(s: &str) -> Option<String> {
     uri::is_slug(s).then(|| s.to_owned())
 }
@@ -477,19 +518,33 @@ impl Config {
         let mut h = top.sub("validators")?;
         let mut allowed_hooks = Vec::new();
         for x in h.list("allowed_hooks")? {
-            let hook = x.split_once(" sha256:").and_then(|(f, d)| {
-                let ok = PathValidator::validate("x", f).is_ok() && d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-                ok.then(|| HookRef { file: f.to_owned(), sha256: d.to_owned() })
-            });
-            match hook {
+            match HookRef::parse(&x) {
                 Some(h) => allowed_hooks.push(h),
                 None => return fail(file, format!("`{x}` in `allowed_hooks` must be a file of this repository and its hash, as `<file> sha256:<hash>`")),
             }
         }
         h.done()?;
+        let mut actions = BTreeMap::new();
+        for mut x in top.rows("actions")? {
+            let Some(id) = x.one_of("id", "a lowercase name", slug)? else { return x.bad("id", "set") };
+            let Some(run) = x.one_of("run", "a file of this repository and its hash, as `<file> sha256:<hash>`", HookRef::parse)? else {
+                return x.bad("run", "set");
+            };
+            let a = ActionConfig {
+                id: id.clone(),
+                description: x.need("description")?,
+                run,
+                env: x.list("env")?,
+                risk: x.one_of("risk", "low or high", Risk::parse)?.unwrap_or(Risk::High),
+            };
+            x.done()?;
+            if actions.insert(id.clone(), a).is_some() {
+                return fail(file, format!("the action `{id}` is defined twice"));
+            }
+        }
         let mut pol = top.sub("policy")?;
-        let proposal_globs = pol.list("proposal_globs")?;
-        let attest_globs = pol.list("attest_globs")?;
+        let proposal_globs = globs(pol.list("proposal_globs")?);
+        let attest_globs = globs(pol.list("attest_globs")?);
         let folder = |v: Option<String>| -> Res<Option<String>> {
             match v {
                 Some(v) if PathValidator::validate("x", &format!("{v}/a.md")).is_ok_and(|p| p.path == format!("{v}/a.md")) => Ok(Some(v)),
@@ -500,6 +555,11 @@ impl Config {
         let pack_updates_path = folder(pol.text("pack_updates_path")?)?;
         let schema_migrations_path = folder(pol.text("schema_migrations_path")?)?;
         let transfers_path = folder(pol.text("transfers_path")?)?;
+        let requests_path = folder(pol.text("requests_path")?)?;
+        if let Some(p) = requests_path.as_ref().filter(|p| !proposal_globs.iter().any(|g| glob_match(g, &format!("{p}/a.md")))) {
+            return fail(file, format!("`policy.requests_path` is `{p}`, which must be inside one of the `proposal_globs`"));
+        }
+        let max_waiting_proposals = pol.num("max_waiting_proposals")?.unwrap_or(20).min(100_000) as usize;
         let public_links = match pol.get("public_links") {
             None => false,
             Some(Value::Bool(b)) => *b,
@@ -523,6 +583,9 @@ impl Config {
             path_rules: vec![],
             proposal_globs,
             attest_globs,
+            max_waiting_proposals,
+            requests_path,
+            actions,
             pack_updates_path,
             schema_migrations_path,
             transfers_path,
@@ -583,7 +646,7 @@ impl Config {
         r.done()?;
         for mut x in top.rows("path_rules")? {
             self.path_rules.push(PathRule {
-                glob: x.need("glob")?,
+                glob: nfc_lower(&x.need("glob")?),
                 doc_type: x.one_of("type", "a lowercase name", slug)?,
                 tier: x.one_of("tier", TIERS, Tier::parse)?,
                 visibility: x.one_of("visibility", VISIBILITIES, Visibility::parse)?,
@@ -765,6 +828,8 @@ impl Config {
                 }
                 let me = Principal {
                     identities,
+                    read_only: globs(p.list("read_only")?),
+                    writable: globs(p.list("writable")?),
                     tools: p.list("tools")?.into_iter().collect(),
                     export_systems: p.list("export_systems")?.into_iter().collect(),
                     kind,
@@ -853,6 +918,14 @@ impl Config {
 
     pub fn is_proposal_path(&self, path: &str) -> bool {
         self.proposal_globs.iter().any(|g| glob_match(g, path))
+    }
+
+    /// Whether everyone in `chain` may change what is at this path, as far as `read_only`
+    /// and `writable` go.
+    pub fn may_change<'a>(&self, chain: impl IntoIterator<Item = &'a String>, path: &str) -> bool {
+        let any = |l: &[String]| l.iter().any(|g| glob_match(g, path));
+        self.is_proposal_path(path)
+            || chain.into_iter().filter_map(|id| self.principals.get(id)).all(|p| (p.writable.is_empty() || any(&p.writable)) && !any(&p.read_only))
     }
 
     pub fn needs_attestation(&self, path: &str) -> bool {
@@ -1000,8 +1073,8 @@ fn slice(file: &str, v: &Value) -> Res<SliceConfig> {
             Some(v) => v,
             None => return fail(file, format!("`tiers` may contain only {TIERS}")),
         },
-        include: t.list("include")?,
-        exclude: t.list("exclude")?,
+        include: globs(t.list("include")?),
+        exclude: globs(t.list("exclude")?),
         layout: t
             .one_of("projection_layout", "flat, domain_prefixed or auto", |s| match s {
                 "flat" => Some(Layout::Flat),

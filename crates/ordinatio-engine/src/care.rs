@@ -88,6 +88,11 @@ impl<B: Backend> Engine<B> {
         let mut target = d.clone();
         target.tier = Tier::Canonical;
         authorize(ctx, &target, &grants, Action::Promote, self.now()).map_err(|e| denied(&e))?;
+        self.close(ctx, &d, Decision::Rejected, Some(reason))
+    }
+
+    /// Removes a proposal and keeps the decision about it.
+    pub(crate) fn close(&self, ctx: &CallerContext, d: &Document, decision: Decision, reason: Option<&str>) -> CpResult<()> {
         let text = self.stored(&d.blob_sha256)?;
         self.remove(ctx, &d.uri, &d.current_version_id)?;
         (|| {
@@ -98,10 +103,10 @@ impl<B: Backend> Engine<B> {
                 machine: self.host.machine().to_owned(),
                 proposal_uri: d.uri.clone(),
                 fingerprint_sha256: fingerprint(&text),
-                decision: Decision::Rejected,
+                decision,
                 decided_by: ctx.principal_id.clone(),
-                reason: Some(reason.to_owned()),
-                cooldown_until: Some(ts.plus_days(self.cfg.rejection_cooldown_days)),
+                reason: reason.map(str::to_owned),
+                cooldown_until: (decision == Decision::Rejected).then(|| ts.plus_days(self.cfg.rejection_cooldown_days)),
             };
             B::persist(self, ctx, Change::Feedback(&f)).map(|_| ())
         })()
@@ -109,10 +114,14 @@ impl<B: Backend> Engine<B> {
     }
 
     /// Replaces a document's text with that of a proposal, and removes the proposal.
-    /// Address, owner and access of the document stay as they are.
-    pub fn accept_into(&self, ctx: &CallerContext, proposal: &str, target: &str, attest: bool) -> CpResult<CommitResponse> {
+    /// Address, owner and access of the document stay as they are. With `version`, only that
+    /// version of the proposal is accepted.
+    pub fn accept_into(&self, ctx: &CallerContext, proposal: &str, target: &str, version: Option<&str>, attest: bool) -> CpResult<CommitResponse> {
         let _l = self.lock().map_err(store_error)?;
         let (p, d) = (self.find(ctx, proposal)?, self.find(ctx, target)?);
+        if version.is_some_and(|v| v != p.current_version_id) {
+            return Err(stale(Some(&p.current_version_id)));
+        }
         if !self.cfg.is_proposal_path(&p.path) {
             return Err(unprocessable(
                 "NotAProposal",
@@ -417,8 +426,10 @@ impl<B: Backend> Engine<B> {
         Ok(r)
     }
 
-    /// What needs a person's attention, limited to what the caller can read (T4-06).
-    pub fn digest(&self, ctx: &CallerContext) -> CpResult<Digest> {
+    /// What needs a person's attention, limited to what the caller can read (T4-06). What
+    /// steers others or came from outside comes first. Each agent gets a few lines, so that
+    /// one busy agent does not hide the rest; `all` shows every line.
+    pub fn digest(&self, ctx: &CallerContext, all: bool) -> CpResult<Digest> {
         let now = self.now();
         let docs = self.store.query_slice(ctx, &SliceFilter::default(), now).map_err(store_error)?;
         let name = |d: &Document| format!("{}/{}", d.domain, d.display_path.as_deref().unwrap_or(&d.path));
@@ -427,26 +438,55 @@ impl<B: Backend> Engine<B> {
         let today = now.to_string()[..10].to_owned();
         let updates = self.cfg.pack_updates_path.as_ref().map(|p| format!("{p}/"));
         let is_update = |d: &Document| updates.as_ref().is_some_and(|p| d.path.starts_with(p.as_str()));
+        let requests = self.requests(ctx)?;
+        let asked: BTreeSet<String> = requests.iter().map(|r| r.uri.to_string()).collect();
         let pick = |f: &dyn Fn(&Document) -> Option<DigestItem>| docs.iter().filter_map(f).collect::<Vec<_>>();
         let sections = vec![
+            (
+                "Requests waiting for your approval",
+                requests
+                    .into_iter()
+                    .map(|r| DigestItem {
+                        what: command_line(&r.command),
+                        why: format!("by {}, risk {}: {}", r.by, r.risk, r.risk_why),
+                        command: format!("ord approve {}", r.uri),
+                    })
+                    .collect(),
+            ),
             (
                 "Conflicts to resolve",
                 pick(&|d| forks.contains(&d.uri.to_string()).then(|| item(d, "changed in two places".into(), format!("ord diff {}", name(d))))),
             ),
+            ("Rules, skills and accepted documents that changed this week", self.followed_changes(ctx)?),
+            (
+                "Proposals waiting for review",
+                self.waiting(
+                    docs.iter().filter(|d| self.cfg.is_proposal_path(&d.path) && !is_update(d) && !asked.contains(&d.uri.to_string())).collect(),
+                    all,
+                )?,
+            ),
+            (
+                "Untrusted text outside the inbox",
+                pick(&|d| {
+                    (d.source_trust == SourceTrust::UntrustedExternal
+                        && d.tier != Tier::Session
+                        && self.is_markdown(&d.path)
+                        && !self.cfg.is_proposal_path(&d.path))
+                    .then(|| item(d, "came from outside".into(), format!("ord diff {}", name(d))))
+                }),
+            ),
             (
                 "Updates from packs",
                 pick(&|d| {
-                    is_update(d).then(|| item(d, "upstream changed a document that you customized".into(), format!("ord promote {} --into <uri>", d.uri)))
+                    is_update(d).then(|| {
+                        item(
+                            d,
+                            "upstream changed a document that you customized".into(),
+                            format!("ord promote {} --into <uri> --version {}", d.uri, d.current_version_id),
+                        )
+                    })
                 }),
             ),
-            (
-                "Proposals waiting for review",
-                pick(&|d| {
-                    (self.cfg.is_proposal_path(&d.path) && !is_update(d))
-                        .then(|| item(d, format!("by {}, {}", d.owner_id, d.source_trust), format!("ord promote {} --to canonical", d.uri)))
-                }),
-            ),
-            ("Rules, skills and accepted documents that changed this week", self.followed_changes(ctx)?),
             (
                 "Session notes that expire within 48 hours",
                 pick(&|d| {
@@ -462,18 +502,45 @@ impl<B: Backend> Engine<B> {
                         .map(|r| item(d, format!("review was due {r}"), format!("ord lint {}", name(d))))
                 }),
             ),
-            (
-                "Untrusted text outside the inbox",
-                pick(&|d| {
-                    (d.source_trust == SourceTrust::UntrustedExternal
-                        && d.tier != Tier::Session
-                        && self.is_markdown(&d.path)
-                        && !self.cfg.is_proposal_path(&d.path))
-                    .then(|| item(d, "came from outside".into(), format!("ord diff {}", name(d))))
-                }),
-            ),
         ];
         Ok(Digest { sections: sections.into_iter().filter(|s| !s.1.is_empty()).map(|(t, items)| DigestSection { title: t.into(), items }).collect() })
+    }
+
+    /// Proposals for the digest, by urgency and then by agent.
+    fn waiting(&self, docs: Vec<&Document>, all: bool) -> CpResult<Vec<DigestItem>> {
+        const EACH: usize = 5;
+        let mut rows = Vec::new();
+        for d in docs {
+            let place = self.promotion_path(d, &d.doc_type, true).ok().map(|p| nfc::nfc_lower(&p));
+            let steers = place.filter(|p| self.cfg.needs_attestation(p));
+            rows.push((steers.is_none(), d.source_trust.rank(), &d.owner_id, d, steers));
+        }
+        rows.sort_by(|a, b| (a.0, a.1, a.2, &a.3.path).cmp(&(b.0, b.1, b.2, &b.3.path)));
+        let (mut out, mut left) = (Vec::new(), std::collections::BTreeMap::<&String, usize>::new());
+        let mut shown = std::collections::BTreeMap::<&String, usize>::new();
+        for (_, _, by, d, steers) in rows {
+            let n = shown.entry(by).or_default();
+            *n += 1;
+            if *n > EACH && !all {
+                *left.entry(by).or_default() += 1;
+                continue;
+            }
+            let mut why = format!("by {by}, {}", d.source_trust);
+            if let Some(p) = &steers {
+                why.push_str(&format!(", others would follow it as {p}"));
+            }
+            if let Some(h) = self.hidden_note(d)? {
+                why.push_str(&format!(", {h}"));
+            }
+            let attest = if steers.is_some() && d.source_trust != SourceTrust::HumanAuthored { " --attest-trust" } else { "" };
+            out.push(DigestItem {
+                what: views::full_path(d),
+                why,
+                command: format!("ord promote {} --to canonical{attest} --version {}", d.uri, d.current_version_id),
+            });
+        }
+        out.extend(left.into_iter().map(|(by, n)| DigestItem { what: format!("{n} more"), why: format!("by {by}"), command: "ord digest --all".into() }));
+        Ok(out)
     }
 }
 

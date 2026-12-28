@@ -37,6 +37,8 @@ pub enum Denial {
     AttestationRequired,
     OwnerMismatch,
     HumanRequired,
+    /// The caller's `read_only` or `writable` patterns leave this path out.
+    ReadOnlyPath,
 }
 
 impl Denial {
@@ -53,11 +55,15 @@ impl Denial {
             ),
             Denial::AttestationRequired => deny(
                 "The text did not come from a person, and its target needs human review.",
-                "Review the text, then run the promotion again with --attest-trust",
+                "Review the text, then run the promotion again with --attest-trust and the --version that you read",
             ),
             Denial::HumanRequired => deny(
                 "Only a person can share or pin a document, or raise its `source_trust`.",
                 "Undo the change to `visibility`, `pinned` or `source_trust`, or ask a person to make it",
+            ),
+            Denial::ReadOnlyPath => deny(
+                "The configuration makes this path read-only for you.",
+                "Write your version as a proposal and name the document in `derived_from`, so that a person can accept it",
             ),
             Denial::OwnerMismatch => deny("You can create documents only for yourself.", "Remove `owner` from the frontmatter"),
         }

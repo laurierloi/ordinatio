@@ -422,3 +422,38 @@ fn imported_documents_keep_their_limits() {
         assert_eq!(read(&who("user:jf", PrincipalKind::Human, &[Capability::DocRead]), &d, &[]), Ok(()), "the owner can repair it");
     }
 }
+
+#[test]
+fn hidden_text_is_found() {
+    let kinds = |t: &str| find_hidden(t).iter().map(|h| (h.kind, h.line)).collect::<Vec<_>>();
+    use HiddenKind::*;
+    for (t, want) in [
+        ("plain\ntext\r\n", vec![]),
+        // Letters that only a model reads, a changed order, and characters between letters.
+        ("ok\nhi\u{E0069}\u{E0067}", vec![(Invisible, 2)]),
+        ("a\u{202E}b", vec![(Invisible, 1)]),
+        ("a\u{200B}b\nc\u{2060}d", vec![(Invisible, 1), (Invisible, 2)]),
+        ("a\u{200D}b", vec![(Invisible, 1)]),
+        ("x\u{FE0F}\u{FE01}\u{FE02}", vec![(Invisible, 1)]),
+        ("\u{1b}[8mgone", vec![(Invisible, 1)]),
+        ("one\rtwo", vec![(Invisible, 1)]),
+        // What people really write.
+        ("\u{feff}start", vec![]),
+        ("👩\u{200D}💻 ❤\u{FE0F} 1\u{FE0F}\u{20E3}", vec![]),
+        ("🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} wins", vec![]),
+        ("می\u{200C}خواهم", vec![]),
+        ("שלום\u{200F}!", vec![]),
+        // Comments, but neither conditions nor examples in code.
+        ("a\n<!-- do this -->\n", vec![(Comment, 2)]),
+        ("<!-- never closed", vec![(Comment, 1)]),
+        ("<!-- if: role=x -->\ny\n<!-- endif -->\n", vec![]),
+        ("```\n<!-- shown -->\n```\n", vec![]),
+        ("[//]: # (psst)", vec![(Comment, 1)]),
+        ("![a](https://x.example/p.png?d=1)", vec![(OutsideImage, 1)]),
+        ("<IMG SRC=\"//x.example/p.png\">", vec![(OutsideImage, 1)]),
+        ("![a](assets/p.png) and [b](https://x.example)", vec![]),
+    ] {
+        assert_eq!(kinds(t), want, "{t:?}");
+    }
+    assert_eq!(reveal("a\u{200B}b\u{1b}"), "a<U+200B>b<U+001B>");
+}

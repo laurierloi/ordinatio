@@ -17,7 +17,12 @@ allowed_hooks = ["validators/shapes.py sha256:6baa1db85deb9023e86650ea7c22f7fa27
 
 [policy]
 proposal_globs = ["inbox/proposals/**", "dreams/**"]
-attest_globs = ["rules/**", "skills/**"]
+# Agents read these and do what they say, so a person answers for every change. Claude Code and
+# others also follow CLAUDE.md and AGENTS.md, in any folder.
+attest_globs = ["rules/**", "skills/**", "**/CLAUDE.md", "**/AGENTS.md"]
+# Where agents ask for what only a person may do. See `ord approve`.
+requests_path = "inbox/proposals/requests"
+max_waiting_proposals = 20
 pack_updates_path = "inbox/proposals/pack-updates"
 schema_migrations_path = "inbox/proposals/schema-migrations"
 transfers_path = "inbox/transfers"
@@ -82,6 +87,12 @@ visibility = "shared"
 [[path_rules]]
 glob = "project/*/reviews/**"
 type = "review"
+tier = "working"
+visibility = "shared"
+
+[[path_rules]]
+glob = "inbox/proposals/requests/**"
+type = "request"
 tier = "working"
 visibility = "shared"
 

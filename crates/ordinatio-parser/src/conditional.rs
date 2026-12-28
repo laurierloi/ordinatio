@@ -493,6 +493,12 @@ pub fn analyze(body: &str) -> Analysis {
     analyze_comments(body, &scan(body).comments)
 }
 
+/// Comments that are no conditional tags, without comments shown as code.
+pub fn prose_comments(body: &str) -> Vec<Range<usize>> {
+    let inner = |c: &Comment| c.range.start + 4..c.range.end - if c.closed { 3 } else { 0 };
+    scan(body).comments.into_iter().filter(|c| classify(&body[inner(c)]).is_none()).map(|c| c.range).collect()
+}
+
 pub(crate) fn analyze_comments(body: &str, comments: &[Comment]) -> Analysis {
     let mut b = Builder { body, out: Analysis::default(), stack: Vec::new(), over: 0, over_start: 0, stray: None, boundary: 0 };
     for c in comments {

@@ -139,6 +139,23 @@ fn working_with_a_server() {
     assert!(graph.contains("references"), "{graph}");
     l.ok(&["pin", "work/plan.md"]);
 
+    // An agent asks for what it may not do. The person reads it, and approves exactly that.
+    l.ok(&["share", "work/plan.md"]);
+    let promote = ["promote", "work/plan.md", "--to", "canonical", "--path", "rules/plan.md", "--derived"];
+    let t = l.fails(&[&promote[..], &["--as", "agent:helper"]].concat());
+    assert!(t.contains("ord request"), "{t}");
+    let t = l.ok(&[&["request", "Finished", "--as", "agent:helper", "--"], &promote[..]].concat());
+    let r = t.trim_end().rsplit(' ').next().unwrap().to_owned();
+    assert!(l.ok(&["digest"]).contains("Requests waiting for your approval (1)") && l.ok(&["approve"]).contains(&r));
+    let t = l.ok(&["approve", &r]);
+    assert!(t.contains("agent:helper") && t.contains("| Finished") && t.contains("| The zebra crosses."), "{t}");
+    let version = t.split(" --version ").last().unwrap().split_whitespace().next().unwrap().to_owned();
+    assert!(l.fails(&["approve", &r, "--version", &version, "--as", "agent:helper"]).contains("Only a person"));
+    assert!(l.ok(&["approve", &r, "--version", &version]).contains("Promoted to"));
+    assert!(l.ok(&["show", "work/rules/plan.md"]).contains("zebra"));
+    l.fails(&["approve", &r, "--version", &version]);
+    l.ok(&["push", "m"]);
+
     // Two people edit: the second sees both texts and chooses.
     let d = Laptop::new(&w, "desktop");
     d.login("idp", "1001");

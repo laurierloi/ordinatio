@@ -2,7 +2,9 @@
 
 use crate::*;
 use ordinatio_parser::{ParseWarning, conditional, peek, peek_uri, set_fields};
-use ordinatio_policy::{Action, Finding as SecretFinding, MetadataChange, authorize, check_metadata_change, check_promotion, lint, scan_secret_bytes};
+use ordinatio_policy::{
+    Action, Finding as SecretFinding, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, find_hidden, lint, scan_secret_bytes,
+};
 
 #[derive(Default)]
 pub struct SaveOptions {
@@ -100,6 +102,9 @@ impl<B: Backend> Engine<B> {
         if !found.is_empty() {
             out.errors.push(SecretFinding::payload(&vp.path, &found));
         }
+        if !self.changeable(ctx, &vp.path) {
+            out.errors.push(Denial::ReadOnlyPath.payload());
+        }
         if let Some(asset) = self.described(&vp.path) {
             out.errors.extend(self.check_description(domain, &vp.path, &asset, bytes).err().map(|e| *e.error));
             return out;
@@ -128,6 +133,11 @@ impl<B: Backend> Engine<B> {
                 let lines = std::str::from_utf8(bytes).map_or(0, |t| t[..body_start(t)].matches('\n').count());
                 out.errors.extend(d.conditional_errors.iter().map(|e| e.payload(&vp.path, lines)));
                 out.warnings.extend(h.warnings.iter().map(warning));
+                out.warnings.extend(self.source_ceiling(ctx, &d.frontmatter).ok().flatten().map(|x| x.1));
+                match self.hidden_text(&vp.path, d.frontmatter.source_trust, bytes) {
+                    Ok(w) => out.warnings.extend(w),
+                    Err(e) => out.errors.push(*e.error),
+                }
                 if let Some(t) = self.cfg.templates.get(&d.frontmatter.doc_type) {
                     let r = lint(d, tier.unwrap_or(d.frontmatter.tier), &ctx.roles, &t.spec_at(self.now()));
                     if r.blocks() {
@@ -236,7 +246,7 @@ impl<B: Backend> Engine<B> {
         // The file that a description is about, with its new settings.
         let mut subject = None;
         let (rec, normalized, parsed) = if markdown {
-            let h = self
+            let mut h = self
                 .heal(
                     bytes,
                     &HealAt {
@@ -255,6 +265,12 @@ impl<B: Backend> Engine<B> {
                 return Err(ControlPlaneError::unprocessable(e.payload(&vp.path, h.document.body_line)));
             }
             warnings.extend(h.warnings.iter().map(warning));
+            if let Some((trust, why)) = self.source_ceiling(ctx, &h.document.frontmatter)? {
+                h.document.frontmatter.source_trust = trust;
+                h.normalized_bytes = set_fields(&h.normalized_bytes, &[("source_trust", Some(trust.to_string()))])
+                    .map_err(|e| ControlPlaneError::unprocessable(e.payload(&vp.path)))?;
+                warnings.push(why);
+            }
             (self.record_of(ctx, &h.document.frontmatter, h.document.has_conditionals, ts), h.normalized_bytes, Some(h.document))
         } else if let Some(asset) = &describes {
             let started = match (&existing, started_from) {
@@ -378,10 +394,18 @@ impl<B: Backend> Engine<B> {
             check_metadata_change(ctx, None, &change(&doc)).map_err(|d| denied(&d))?;
         }
         authorize(ctx, &doc, &rec.grants, action, now).map_err(|d| denied(&d))?;
+        if !self.changeable(ctx, &vp.path) || existing.as_ref().is_some_and(|e| !self.changeable(ctx, &e.path)) {
+            return Err(denied(&Denial::ReadOnlyPath));
+        }
         let vouched = self.guard_attested(ctx, existing.as_ref(), &doc, &opts)?;
         if matches!(action, Action::Propose | Action::DreamPropose) {
             self.refuse_rejected(ctx, &normalized)?;
+            if existing.as_ref().is_none_or(|e| e.deleted_at.is_some() || !self.cfg.is_proposal_path(&e.path)) {
+                self.room_for_proposal(ctx)?;
+            }
         }
+
+        warnings.extend(self.hidden_text(&vp.path, rec.source_trust, &normalized)?);
 
         if let (Some(p), Some(t)) = (&parsed, self.cfg.templates.get(&rec.doc_type)) {
             let r = lint(p, rec.tier, &ctx.roles, &t.spec_at(now));
@@ -485,14 +509,119 @@ impl<B: Backend> Engine<B> {
                 format!("Others follow what is in this folder, and the text is marked `{}`.", new.source_trust),
                 match old {
                     Some(d) => format!(
-                        "Move the file back to `{}` and read it. Then run: ord promote {} --to canonical --path {} --attest-trust",
-                        d.path, d.uri, new.path
+                        "Move the file back to `{}` and read it. Then run: ord promote {} --to canonical --path {} --attest-trust --version {}",
+                        d.path, d.uri, new.path, d.current_version_id
                     ),
                     None => "Read the text. If you answer for it, write `source_trust: human_authored` into it".into(),
                 },
             ));
         }
         Ok(was.filter(|w| *w != SourceTrust::HumanAuthored && new.source_trust == SourceTrust::HumanAuthored))
+    }
+
+    /// Whether the caller's `read_only` and `writable` patterns let this path change.
+    pub(crate) fn changeable(&self, ctx: &CallerContext, path: &str) -> bool {
+        self.cfg.may_change([&ctx.principal_id].into_iter().chain(&ctx.act_chain), path)
+    }
+
+    /// What an agent derives from a source is trusted no more than that source (FR-30).
+    /// Returns the lower trust and the reason. A person who writes decides for themselves.
+    fn source_ceiling(&self, ctx: &CallerContext, f: &ordinatio_parser::CoreFrontmatter) -> CpResult<Option<(SourceTrust, ErrorPayload)>> {
+        if ctx.kind == PrincipalKind::Human {
+            return Ok(None);
+        }
+        let mut lowest = None;
+        for u in &f.derived_from {
+            // Sources that the caller cannot read stay unmentioned.
+            if let Some(d) = self.store.get_by_uri(ctx, u, self.now()).map_err(store_error)?.document()
+                && d.source_trust.rank() < lowest.as_ref().map_or(f.source_trust, |l: &Document| l.source_trust).rank()
+            {
+                lowest = Some(d);
+            }
+        }
+        Ok(lowest.map(|d| {
+            let why = ErrorPayload::new(
+                "TrustFollowsSource",
+                format!("The text is marked `{}`, like its source `{}`.", d.source_trust, views::full_path(&d)),
+                "A document is trusted no more than what it was made from.",
+                "Nothing needs to be done. A person can raise the trust when they accept the text",
+            );
+            (d.source_trust, why)
+        }))
+    }
+
+    /// Text that a reader of the page would not see. Where others follow the text, invisible
+    /// characters are refused. Elsewhere, and for comments and outside images, a warning says so.
+    fn hidden_text(&self, path: &str, trust: SourceTrust, bytes: &[u8]) -> CpResult<Option<ErrorPayload>> {
+        let Ok(text) = std::str::from_utf8(bytes) else { return Ok(None) };
+        let followed = self.cfg.needs_attestation(path);
+        let markdown = self.is_markdown(path);
+        let list = |v: Vec<ordinatio_policy::Hidden>| {
+            let more = v.len().saturating_sub(5);
+            let mut s: Vec<String> = v.into_iter().take(5).map(|h| format!("{} in line {}", h.what, h.line)).collect();
+            if more > 0 {
+                s.push(format!("{more} more"));
+            }
+            s.join(", ")
+        };
+        let mut found = find_hidden(text);
+        if followed && found.iter().any(|h| h.kind == HiddenKind::Invisible) {
+            found.retain(|h| h.kind == HiddenKind::Invisible);
+            return Err(unprocessable(
+                "InvisibleText",
+                format!("`{path}` was not saved, because it has text that nobody can see."),
+                format!("Others follow what is in this folder. Found: {}.", list(found)),
+                "Remove these characters. `ord lint <path>` lists them",
+            ));
+        }
+        // Comments are common in people's own notes and in templates.
+        let doubtful = followed || self.cfg.is_proposal_path(path) || trust.rank() <= SourceTrust::Mixed.rank();
+        found.retain(|h| markdown && (h.kind == HiddenKind::Invisible || doubtful));
+        Ok((!found.is_empty()).then(|| {
+            ErrorPayload::new(
+                "HiddenText",
+                format!("Readers of `{path}` may not see all of it: {}.", list(found)),
+                "A model reads this text, but a rendered page does not show it.",
+                "Look at the file itself, and remove what should not be there",
+            )
+        }))
+    }
+
+    /// The same for a stored document, in a few words for a list.
+    pub(crate) fn hidden_note(&self, d: &Document) -> CpResult<Option<String>> {
+        if !self.is_markdown(&d.path) {
+            return Ok(None);
+        }
+        let b = self.blobs.get(&d.blob_sha256).and_then(|b| b.ok_or(StoreError::NotFound)).map_err(store_error)?;
+        let v = find_hidden(&String::from_utf8_lossy(&b));
+        let first = v.iter().min_by_key(|h| h.kind);
+        Ok(first.map(|h| format!("has {} in line {}{}", h.what, h.line, if v.len() > 1 { ", and more" } else { "" })))
+    }
+
+    /// People can look at only so many proposals, so an agent has to wait for decisions.
+    fn room_for_proposal(&self, ctx: &CallerContext) -> CpResult<()> {
+        if ctx.kind == PrincipalKind::Human {
+            return Ok(());
+        }
+        let max = self.cfg.max_waiting_proposals;
+        let f = SliceFilter { include: self.cfg.proposal_globs.clone(), ..Default::default() };
+        let mut n = 0;
+        for d in self.store.query_slice(ctx, &f, self.now()).map_err(store_error)? {
+            // An agent may write for its person, whose own proposals do not count.
+            let mine = d.owner_id == ctx.principal_id
+                || ctx.act_chain.last() == Some(&d.owner_id)
+                    && self.store.versions(ctx, &d.uri).map_err(store_error)?.first().is_some_and(|v| v.author_id == ctx.principal_id);
+            n += usize::from(mine);
+            if n >= max {
+                return Err(unprocessable(
+                    "TooManyWaiting",
+                    "The proposal was not saved.",
+                    format!("{max} proposals of `{}` are waiting for a person already.", ctx.principal_id),
+                    "Keep the most important ones, or wait until some are decided",
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn version_text(&self, ctx: &CallerContext, d: &Document, version: &str) -> CpResult<Option<Vec<u8>>> {
@@ -556,6 +685,9 @@ impl<B: Backend> Engine<B> {
         }
         let grants = self.store.grants(ctx, &d.uri).map_err(store_error)?;
         authorize(ctx, &d, &grants, Action::SoftDelete, now).map_err(|e| denied(&e))?;
+        if !self.changeable(ctx, &d.path) {
+            return Err(denied(&Denial::ReadOnlyPath));
+        }
         (|| {
             let ts = self.next_ts()?;
             let mut r = self.record_from_document(ctx, &d, ts)?;

@@ -152,7 +152,11 @@ fn updates_never_overwrite_local_changes() {
     let p = "team/inbox/proposals/pack-updates/knowledge/skills/linking-ideas/SKILL.md";
     let (c, t) = l.ord(&["promote", p, "--to", "canonical", "--type", "skill"]);
     assert!(c == 1 && t.contains("--attest-trust"), "{t}");
-    l.ok(&["promote", p, "--to", "canonical", "--type", "skill", "--attest-trust"]);
+    // Nobody answers for a text that they did not see: first it is shown, with its version.
+    let (c, t) = l.ord(&["promote", p, "--to", "canonical", "--type", "skill", "--attest-trust"]);
+    assert!(c == 1 && t.contains("name: linking-ideas") && t.contains("Nothing was accepted yet"), "{t}");
+    let version = t.trim_end().rsplit(' ').next().unwrap();
+    l.ok(&["promote", p, "--to", "canonical", "--type", "skill", "--attest-trust", "--version", version]);
     assert_eq!(l.ok(&["apply"]), "Everything matches the configuration.\n");
     l.ok(&["fsck"]);
 }

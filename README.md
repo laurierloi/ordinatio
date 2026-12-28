@@ -65,6 +65,33 @@ An agent gets its own folder with only what it may see:
 Inside that folder, `ord` acts as the agent. This prevents mistakes, but a program that runs
 under your account can still open your files. See [docs/decisions.md](docs/decisions.md).
 
+What an agent may not do itself, such as putting a rule in force or sharing a document, it can ask for:
+
+    ord request "Everyone needs this" -- promote <uri> --to canonical --type rule --path rules/naming.md
+    ord approve                                     # for you: what waits
+    ord approve <request>                           # the exact command, the risk, the reason and the text
+    ord approve <request> --version <id>            # runs exactly that, once
+    ord promote <request> --reject "<reason>"
+
+The same works for any program of yours, such as a release: name it under `[[actions]]` in
+`scriptorium.toml`. An agent asks with `ord request "<why>" -- action <name>`, and it starts when you approve:
+
+    [[actions]]
+    id = "release"
+    description = "Builds a version and publishes it"
+    run = "actions/release.sh sha256:<output of sha256sum>"
+    env = ["GH_TOKEN"]                              # all that it gets of your variables
+    risk = "high"
+
+To give an agent texts that you do not trust, put it in a container. It then has its folder, and
+reaches only the hosts that you name:
+
+    docker build -t ord-agent deploy/agent
+    deploy/agent/run.sh work agent:helper --allow api.anthropic.com --env ANTHROPIC_API_KEY -- claude -p "<task>"
+
+[docs/decisions.md](docs/decisions.md#work-of-agents) says what Ordinatio enforces, and what has to
+come from the place where the agent runs.
+
 An agent can also read across everything once and propose what to use, improve or structure:
 
     ord dream                                       # with Claude Code
@@ -118,6 +145,7 @@ What arrives is private, and counts as untrusted until a person promotes it.
     ORD_SCALE=50000 cargo test --release -p ordinatio-engine --test scale
     ORD_TEST_PG="host=localhost user=postgres" cargo test --release --workspace --features ordinatio-cli/postgres
     ORD_TEST_RCLONE=1 cargo test --release -p ordinatio-driver-rclone     # fails if rclone is missing
+    deploy/agent/test.sh                            # a hostile agent in a container; needs Docker and `ord`
     deploy/drill.sh                                 # installation, backup and recovery
     tools/chaos.py                                  # killed syncs, a failing remote, edits during a sync; needs rclone
     cargo mutants -p ordinatio-policy               # do the tests notice changes to the access rules?
@@ -143,7 +171,7 @@ tests also go through a connection pooler. They need `python3`.
 | `crates/ordinatio-sqlite`, `-pg`, `-crypto`, `-net`, `-bundle` | Thin layers over system libraries, the only crates with `unsafe` code |
 | `bins/ordinatio-cli` | The `ord` command |
 | `bins/ordinatio-server` | The team server |
-| `deploy/` | Containers, settings, backup script and drill |
+| `deploy/` | Containers for the server and for agents, settings, backup script and drill |
 | `packs/`, `examples/` | Starter packs and two example configurations |
 
 ## License

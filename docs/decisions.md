@@ -45,9 +45,10 @@ untouched and reported. Headings are recognized in the `#` style only.
 
 10. **An agent's own right to dream** must also belong to the person it works for, since
     delegation only narrows.
-11. **Folders under `attest_globs`** (`rules/`, `skills/`) steer others. Saving there always
-    needs `doc:promote_canonical`, whatever tier the file claims. Text that is not
-    `human_authored` needs a person who says that they answer for it.
+11. **Paths under `attest_globs`** (`rules/`, `skills/`, and files such as `**/CLAUDE.md`) steer
+    others. Saving there always needs `doc:promote_canonical`, whatever tier the file claims. Text
+    that is not `human_authored` needs a person who says that they answer for it. All path
+    patterns ignore upper and lower case.
 12. **A derived copy is shared**, so making one needs the right to share the source, unless
     it is shared already. The copy keeps the source's `upstream_acl`.
 13. **Deleted documents keep their read rule.** Events and markers about them go only to
@@ -126,6 +127,50 @@ untouched and reported. Headings are recognized in the `#` style only.
 - A validator gets a cleared environment, an empty folder and limited time. **It is not a
   sandbox**: it can use the network and read files as the user who runs it.
 - Validators run with `ord validate`, not on every save. In a team, run it in CI.
+
+## Work of agents
+
+**What Ordinatio enforces**, on the server for everyone, and locally for whoever goes through `ord`:
+
+- **A person decides, `ord` does the rest.** For anything that it may not do, an agent runs `ord request`.
+  The request is a proposal, so the same limits, rejections and history apply. `ord approve` shows the exact command with the
+  text it is about. Approving names the version of the request and of the documents that it names, so none of them can
+  change between reading and deciding. Only a recursive share covers more: look at its preview first. The command then runs once, with the rights of the person.
+- **Accepting works the same way.** `ord promote … --attest-trust` without `--version` only shows the text.
+- **Other processes** are `[[actions]]` in `scriptorium.toml`, each with the hash of its program. Agents can
+  ask for one, and it starts when a person approves.
+- **Nothing is approved without a person.** Each request has a `risk` (`low` or `high`), and each decision
+  records who took it. A program that decides on requests of low risk could use both, but there is none, and `ord approve`
+  refuses everyone who is not a person.
+- **Requests are at `policy.requests_path`**, which `proposal_globs` must cover.
+- **`read_only` and `writable`** in `identities/` limit what a principal changes. They belong to the principal and not to
+  the slice, since an agent could mount another slice. Proposals stay possible.
+- **Trust follows the source.** What an agent derives from a document is trusted no more than that
+  document. This relies on `derived_from`: an agent that hides its source is not caught.
+- **Hidden text is shown, not judged.** Invisible characters are refused under `attest_globs`, and marked elsewhere.
+  Comments and outside images give a warning. Whether a visible sentence is meant to mislead
+  an agent is for the reader to say.
+- **`policy.max_waiting_proposals`** (20) limits how many proposals of one agent wait at a time. `ord digest` shows
+  requests first, and at most five proposals of each agent.
+
+**What the environment has to enforce:**
+
+| Limit | Where |
+| --- | --- |
+| Files outside the slice, and hosts on the internet | A container, such as [deploy/agent](../deploy/agent/run.sh), or the sandbox of the agent's program |
+| That an agent cannot act as you | The same, or a team server and a token. On your own computer, a program under your account can run `ord approve --as user:…`. |
+| Which tools and connectors an agent has | The program that runs it, and the settings of a scheduled task |
+| What a model may cost | The account of the model's provider |
+| Who merges code | Branch protection on GitHub |
+
+- **`ord` starts programs with a clean environment:** an agent, an action or a validator gets a few harmless
+  variables such as `PATH`, and what `--env <NAME>` or `env = […]` names. This keeps secrets out of
+  its variables. It is not a sandbox: the program can still read your files.
+- **`ord dream` starts Claude Code without your own settings and connectors**, and passes on only its
+  sign-in variables.
+- **`deploy/agent/run.sh` is the wall.** The container holds one mounted slice. It has no `ord`, no sign-in and
+  no network except for the hosts that you allow, by name, through a proxy. Pushing happens outside,
+  with the rights of the agent.
 
 ## Local mode
 

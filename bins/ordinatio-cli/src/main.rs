@@ -4,7 +4,9 @@
 //! 0 success, 1 failure, 2 differences found by `ord diff`.
 
 mod args;
+mod ask;
 mod bundle;
+mod clean;
 mod diff;
 mod dream;
 mod instance;
@@ -22,7 +24,9 @@ use instance::{Fail, Instance, io_problem, problem};
 use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_core::*;
 use ordinatio_driver_sync::{DiskWorkspace, StateFile, watch, watch_every};
-use ordinatio_engine::{Engine, History, Resolution, Severity, ShareItem, ShareReport, SharedDocument, Skipped, SyncReport, block_on};
+use ordinatio_engine::{
+    Engine, History, REQUESTABLE, Resolution, Severity, ShareItem, ShareReport, SharedDocument, Skipped, SyncReport, block_on, command_line,
+};
 use ordinatio_gateway_core::{GatewayCore, GatewayError, Keep, MountState, Report};
 use ordinatio_parser::conditional;
 use ordinatio_parser::ignore::Ignore;
@@ -51,12 +55,20 @@ Every day
   ord show <uri|path> [--version <id>]        Print its text
   ord restore <uri|path> [--version <id>]     Bring back a deleted document or an older text
   ord resolve <path> --ours|--theirs|--merged [--version <id>]
-  ord promote <uri|path> --to working|canonical [--type] [--domain] [--path] [--derived] [--attest-trust]
-  ord promote <proposal> --into <uri|path>    Use a proposal as the new text of a document
+  ord promote <uri|path> --to working|canonical [--type] [--domain] [--path] [--derived]
+              [--version <id>]                Only if this is still the newest version
+              [--attest-trust]                You read it and answer for it. Shows the text first
+  ord promote <proposal> --into <uri|path> [--version <id>] [--attest-trust]
+                                              Use a proposal as the new text of a document
   ord promote <proposal> --reject \"<reason>\"
   ord pin <uri|path> [--off]
   ord hold <uri|path> [--off]                 Legal hold: never expires, cannot be erased
-  ord digest [--format md|json]               What needs your attention
+  ord digest [--all] [--format md|json]       What needs your attention
+Asking and approving
+  ord request \"<why>\" -- <command> <uri> ...  Ask a person to run promote, share, restore, action, ...
+  ord approve [<request>]                     What waits for you, or one request with its text
+  ord approve <request> --version <id>        Run exactly that, once, with your rights
+  ord action [<name> [<argument>...]]         Start a process that scriptorium.toml names
 Sharing your own documents
   ord share <uri|path> [--with <person|group:name>]... [--write]
                                               With everyone, or with those named
@@ -66,8 +78,8 @@ Sharing your own documents
   ord unshare <uri|path|folder> [--with <name>]... [--recursive] [--dry-run]
   ord shares                                  What is shared, with whom, since when
 Folders for agents
-  ord mount <slice> <dir> [--watch] [--dreaming] [--ephemeral -- <command>...]
-  ord dream [<role>] [--with <folder>]... [-- <command>...]
+  ord mount <slice> <dir> [--watch] [--dreaming] [--ephemeral [--env <NAME>]... -- <command>...]
+  ord dream [<role>] [--with <folder>]... [--env <NAME>]... [-- <command>...]
                                               Let an agent read across everything once and
                                               propose what to use, improve or structure
   ord push <dir> [--confirm-deletes]          Store what changed in the folder; until then nobody else sees it
@@ -103,7 +115,8 @@ Team server
   ord whoami | logout
   ord purge <uri|path> --confirm              Erase a document and its history for good
   ord token mint --agent <agent> [--slice <s>] [--ttl 1h]
-  ord run exec <role> -- <command>            Do a scheduled agent's work, if it is due
+  ord run exec <role> [--env <NAME>]... -- <command>
+                                              Do a scheduled agent's work, if it is due
   ord run claim <role> | finish [--status failed] | list
 Most commands above work with a server as well. Files are edited in a mounted folder.
 
@@ -184,7 +197,10 @@ fn main() -> ExitCode {
         }
     }
     keep.append(&mut tail);
-    let r = who_acts(keep.first().map_or("", String::as_str), acting).and_then(|acting| run(&keep, &Global { ctx, acting, json }));
+    let r = who_acts(keep.first().map_or("", String::as_str), acting).and_then(|acting| {
+        let agent = acting.as_ref().is_some_and(|a| a.starts_with("agent:"));
+        run(&keep, &Global { ctx, acting, json }).map_err(|e| if agent { suggest_request(e, &keep) } else { e })
+    });
     let mut out = std::io::stdout().lock();
     // A closed pipe, as in `ord search x | head`, is not an error.
     let (code, _) = match r {
@@ -200,6 +216,15 @@ fn main() -> ExitCode {
         ),
     };
     ExitCode::from(code)
+}
+
+/// An agent that may not do something can ask for it instead of giving up.
+fn suggest_request(mut e: Fail, a: &[String]) -> Fail {
+    let can = a.first().is_some_and(|c| REQUESTABLE.contains(&c.as_str()));
+    if can && ["Forbidden", "PersonNeeded"].contains(&e.code.as_str()) {
+        e.fix_command = format!("Ask a person: ord request \"<why>\" -- {}", command_line(a).trim_start_matches("ord "));
+    }
+    e
 }
 
 /// Whoever a program was started for. `ord mount --ephemeral` and `ord run exec` set it.
@@ -354,6 +379,12 @@ fn run(a: &[String], g: &Global) -> Out {
         "pack" => packs::pack(rest, g),
         "migrate-docs" => packs::migrate_docs(rest, g),
         "digest" => packs::digest(rest, g),
+        "request" => ask::request(rest, &g.open()?),
+        "approve" => ask::approve(rest, &g.open()?, g),
+        "action" => {
+            let s = g.open()?;
+            ask::action(rest, Some(&s.e.cfg), &s.chain[0], g.json)
+        }
         "snapshot" => {
             Args::parse(rest, &[], &[])?.at_most(0)?;
             let p = g.open()?.e.snapshot().map_err(st)?;
@@ -862,22 +893,52 @@ fn resolve(raw: &[String], g: &Global) -> Out {
 }
 
 fn promote(raw: &[String], g: &Global) -> Out {
-    let a = Args::parse(raw, &["to", "type", "domain", "path", "reject", "into"], &["derived", "attest-trust"])?;
+    let a = Args::parse(raw, PROMOTE, &["derived", "attest-trust"])?;
     a.at_most(1)?;
     if a.get("reject").is_some() || a.get("into").is_some() {
         return packs::decide(&a, g);
     }
     let s = g.open()?;
-    let d = s.e.find(&s.ctx, a.need(0, "uri")?).map_err(cp)?;
+    let what = a.need(0, "uri")?;
+    let d = s.e.find(&s.ctx, what).map_err(cp)?;
+    if a.flag("attest-trust") && a.get("version").is_none() {
+        let text = s.e.text_for(&s.ctx, &d, &d.blob_sha256).map_err(cp)?.0;
+        return read_first(&a, what, &d.current_version_id, &text, None);
+    }
     let r = block_on(s.e.promote(&s.ctx, promote_request(&a, &d)?)).map_err(cp)?;
     promote_output(&r)
+}
+
+const PROMOTE: &[&str] = &["to", "type", "domain", "path", "reject", "into", "version"];
+
+/// Nobody can answer for a text that they were not shown. So without a version, the text is
+/// shown, and the command that accepts exactly this version.
+fn read_first(a: &Args, what: &str, version: &str, new: &[u8], old: Option<&[u8]>) -> Out {
+    let show = |b: &[u8]| ordinatio_policy::reveal(&String::from_utf8_lossy(b));
+    let text = old.map_or_else(|| show(new), |o| diff::unified(&show(o), &show(new), "now", "proposed"));
+    let mut c = vec!["promote".to_owned(), what.to_owned()];
+    for k in PROMOTE.iter().filter(|k| **k != "version") {
+        c.extend(a.get(k).into_iter().flat_map(|v| [format!("--{k}"), v.to_owned()]));
+    }
+    if a.flag("derived") {
+        c.push("--derived".into());
+    }
+    c.extend(["--attest-trust".into(), "--version".into(), version.to_owned()]);
+    let next = command_line(&c);
+    let j = obj(vec![
+        ("accepted", Json::Bool(false)),
+        ("version_id", Json::Str(version.into())),
+        ("text", Json::Str(text.clone())),
+        ("command", Json::Str(next.clone())),
+    ]);
+    Ok(Output { text: format!("{text}\nNothing was accepted yet. If you answer for this text, run:\n  {next}\n"), json: j, code: 1 })
 }
 
 fn promote_request(a: &Args, d: &Document) -> Result<PromoteRequest, Fail> {
     let to = parse_opt(a.get("to"), "to", "working, canonical", |x| Tier::parse(x).filter(|t| *t != Tier::Session))?;
     Ok(PromoteRequest {
         uri: d.uri.clone(),
-        base_version_id: d.current_version_id.clone(),
+        base_version_id: a.get("version").unwrap_or(&d.current_version_id).to_owned(),
         mode: if a.flag("derived") { PromoteMode::Derived } else { PromoteMode::InPlace },
         to_tier: to.ok_or_else(|| usage("--to is missing.", "ord promote <uri> --to working|canonical"))?,
         to_domain: a.get("domain").map(str::to_owned),
@@ -1059,7 +1120,7 @@ fn gateway_output(r: &Report) -> Output {
 }
 
 fn mount(raw: &[String], g: &Global) -> Out {
-    let a = Args::parse(raw, &["driver"], &["watch", "ephemeral", "local", "dreaming"])?;
+    let a = Args::parse(raw, &["driver", "env"], &["watch", "ephemeral", "local", "dreaming"])?;
     a.at_most(2)?;
     if let Some(d) = a.get("driver").filter(|d| !["auto", "sync"].contains(d)) {
         return Err(problem(
@@ -1097,7 +1158,7 @@ fn mount(raw: &[String], g: &Global) -> Out {
     let out = gateway_output(&r);
     if a.flag("ephemeral") {
         let push = |m| with_gateway(&s, &root, m, |g| block_on(g.push(false)));
-        return ephemeral(&push, &s.chain[0], &root, &file, &a.rest, out, g.json);
+        return ephemeral(&push, &s.chain[0], &root, &file, &a, &[], out, g.json);
     }
     if !a.flag("watch") {
         return Ok(Output {
@@ -1134,19 +1195,26 @@ fn mount(raw: &[String], g: &Global) -> Out {
 }
 
 /// Runs a command in a fresh mount, sends its changes and removes the folder.
-fn ephemeral(push: &dyn Fn(MountState) -> Result<Report, Fail>, who: &str, root: &Path, file: &StateFile, cmd: &[String], mounted: Output, json: bool) -> Out {
-    let Some((prog, args)) = cmd.split_first() else {
+#[allow(clippy::too_many_arguments)]
+fn ephemeral(
+    push: &dyn Fn(MountState) -> Result<Report, Fail>,
+    who: &str,
+    root: &Path,
+    file: &StateFile,
+    a: &Args,
+    own: &[&str],
+    mounted: Output,
+    json: bool,
+) -> Out {
+    let Some((prog, args)) = a.rest.split_first() else {
         return Err(usage("--ephemeral needs a command.", "ord mount <slice> <dir> --ephemeral -- <command>"));
     };
     if !json {
         eprint!("{}", mounted.text);
     }
-    let status = std::process::Command::new(prog)
-        .args(args)
-        .current_dir(root)
-        .env(ACTING, who)
-        .status()
-        .map_err(|e| io_problem(&format!("`{prog}` cannot be started."), e))?;
+    let mut c = std::process::Command::new(prog);
+    clean::clean(&mut c, &[a.all("env"), own.to_vec()].concat());
+    let status = c.args(args).current_dir(root).env(ACTING, who).status().map_err(|e| io_problem(&format!("`{prog}` cannot be started."), e))?;
     let state = file.load().ok_or_else(|| problem("NotMounted", "The mount state is gone.", "Its file was deleted.", "Mount the slice again"))?;
     let r = push(state)?;
     let mut out = gateway_output(&r);
@@ -1158,7 +1226,7 @@ fn ephemeral(push: &dyn Fn(MountState) -> Result<Report, Fail>, who: &str, root:
         out.text.push_str(&format!("The folder {} was kept, because some changes were not sent.\n", root.display()));
     }
     if !status.success() {
-        out.text.push_str(&format!("The command ended with {status}.\n"));
+        out.text.push_str(&format!("The command ended with {status}. {}\n", clean::HINT));
         out.code = 1;
     }
     if let Json::Obj(o) = &mut out.json {

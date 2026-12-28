@@ -373,8 +373,20 @@ fn a_slice_is_a_wall() {
     // Events say that something happened elsewhere, but not what.
     let ev = a.get("/v1/events", &[("slice", "work")]).unwrap().to_string();
     assert!(ev.contains(text(&inside, "uri")) && !ev.contains(text(&outside, "uri")) && !ev.contains("out.md"), "{ev}");
+    // It can ask about what is in the slice only.
+    let ask = |d: &Json| a.post("/v1/requests", &obj(vec![("why", s("x")), ("command", vec!["pin".to_owned(), text(d, "uri").to_owned()].to_json())]));
+    assert!(ask(&inside).is_ok());
+    assert_eq!(status(ask(&outside)), 404);
     // Whatever looks at the whole instance is closed.
-    for (m, p) in [("GET", "/v1/digest"), ("GET", "/v1/shares"), ("POST", "/v1/links/normalize"), ("POST", "/v1/share"), ("POST", "/v1/transfer/export")] {
+    for (m, p) in [
+        ("GET", "/v1/digest"),
+        ("GET", "/v1/requests"),
+        ("POST", "/v1/requests/approve"),
+        ("GET", "/v1/shares"),
+        ("POST", "/v1/links/normalize"),
+        ("POST", "/v1/share"),
+        ("POST", "/v1/transfer/export"),
+    ] {
         let r = if m == "GET" { a.get(p, &[]) } else { a.post(p, &obj(vec![])) };
         assert_eq!(status(r), 403, "{p}");
     }

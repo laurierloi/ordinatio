@@ -176,7 +176,7 @@ impl<B: Backend> Engine<B> {
     }
 
     /// Where a promoted document goes when no path is given.
-    fn promotion_path(&self, d: &Document, doc_type: &str, in_place: bool) -> CpResult<String> {
+    pub(crate) fn promotion_path(&self, d: &Document, doc_type: &str, in_place: bool) -> CpResult<String> {
         let shown = d.display_path.as_deref().unwrap_or(&d.path);
         let name = shown.rsplit('/').next().unwrap_or(shown);
         let slug = author::slugify(name.rsplit_once('.').map_or(name, |x| x.0));

@@ -7,7 +7,7 @@ use ordinatio_client::HttpControlPlaneClient;
 use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_core::*;
 use ordinatio_driver_sync::{DiskWorkspace, StateFile, watch};
-use ordinatio_engine::{Digest, PackReport, ShareReport, SharedDocument, block_on, system_clock};
+use ordinatio_engine::{Digest, PackReport, RequestView, ShareReport, SharedDocument, block_on, system_clock};
 use ordinatio_gateway_core::{GatewayCore, GatewayError, Keep, MountState};
 use ordinatio_net::{encode, is_safe_url};
 use ordinatio_parser::ignore::{self, Ignore};
@@ -439,7 +439,7 @@ fn as_mounted(mut l: Link, m: &MountState) -> Result<Link, Fail> {
 }
 
 fn mount(raw: &[String], l: Link, g: &Global) -> Out {
-    let a = Args::parse(raw, &["driver"], &["watch", "ephemeral"])?;
+    let a = Args::parse(raw, &["driver", "env"], &["watch", "ephemeral"])?;
     a.at_most(2)?;
     let slice = a.need(0, "slice")?.to_owned();
     let dir = PathBuf::from(a.need(1, "dir")?);
@@ -460,8 +460,10 @@ fn mount(raw: &[String], l: Link, g: &Global) -> Out {
     let r = with_gateway(&l, &root, state, |g| block_on(g.hydrate()))?;
     let out = gateway_output(&r);
     if a.flag("ephemeral") {
+        // A token of the agent's own is all that a job in the cloud has to work with.
+        let own: &[&str] = if l.fixed.is_some() && l.r.principal == chain[0] { &["ORD_SERVER", "ORD_TOKEN"] } else { &[] };
         let push = |m| with_gateway(&l, &root, m, |g| block_on(g.push(false)));
-        return crate::ephemeral(&push, &chain[0], &root, &file, &a.rest, out, g.json);
+        return crate::ephemeral(&push, &chain[0], &root, &file, &a, own, out, g.json);
     }
     if !a.flag("watch") {
         let t = if r.written.len() > 20 { format!("{} files written\n", r.written.len()) } else { out.text };
@@ -538,6 +540,9 @@ pub fn run(cmd: &str, raw: &[String], l: Link, g: &Global) -> Option<Out> {
         "unshare" => unshare(raw, &l),
         "shares" => shares(raw, &l),
         "digest" => digest(raw, &l),
+        "request" => crate::ask::request(raw, &l),
+        "approve" => crate::ask::approve(raw, &l, g),
+        "action" => crate::ask::action(raw, None, &l.chain()[0], g.json),
         "graph" => graph(raw, &l),
         "blob" => blob(raw, &l),
         "apply" => apply(raw, &l),
@@ -717,7 +722,7 @@ fn lint(raw: &[String], l: &Link) -> Out {
 }
 
 fn promote(raw: &[String], l: &Link) -> Out {
-    let a = Args::parse(raw, &["to", "type", "domain", "path", "reject", "into"], &["derived", "attest-trust"])?;
+    let a = Args::parse(raw, crate::PROMOTE, &["derived", "attest-trust"])?;
     a.at_most(1)?;
     let what = a.need(0, "uri")?;
     let c = l.client()?;
@@ -725,9 +730,22 @@ fn promote(raw: &[String], l: &Link) -> Out {
         let j = c.post("/v1/documents/reject", &obj(vec![("what", s(what)), ("reason", s(why))])).map_err(cp)?;
         return done(format!("Rejected {what}\n"), j);
     }
+    if a.flag("attest-trust") && a.get("version").is_none() {
+        let (d, new) = fetch(l, what, None)?;
+        let old = a.get("into").map(|w| fetch(l, w, None)).transpose()?;
+        return crate::read_first(&a, what, &d.current_version_id, &new, old.as_ref().map(|o| &o.1[..]));
+    }
     if let Some(into) = a.get("into") {
         let j = c
-            .post("/v1/documents/accept", &obj(vec![("what", s(what)), ("into", s(into)), ("attest_trust", Json::Bool(a.flag("attest-trust")))]))
+            .post(
+                "/v1/documents/accept",
+                &obj(vec![
+                    ("what", s(what)),
+                    ("into", s(into)),
+                    ("version", a.get("version").map(str::to_owned).to_json()),
+                    ("attest_trust", Json::Bool(a.flag("attest-trust"))),
+                ]),
+            )
             .map_err(cp)?;
         return done(format!("Updated {into} from the proposal\n"), j);
     }
@@ -812,10 +830,27 @@ fn shares(raw: &[String], l: &Link) -> Out {
     crate::shares_output(&all)
 }
 
+impl crate::ask::Requests for Link {
+    fn ask(&self, command: &[String], why: &str) -> Result<(String, RequestView), Fail> {
+        let j = self.client()?.post("/v1/requests", &obj(vec![("command", command.to_vec().to_json()), ("why", s(why))])).map_err(cp)?;
+        Ok((text(&j, "path").to_owned(), as_report(j.get("request").unwrap_or(&Json::Null))?))
+    }
+    fn all(&self) -> Result<Vec<RequestView>, Fail> {
+        as_report(&self.client()?.get("/v1/requests", &[]).map_err(cp)?)
+    }
+    fn one(&self, what: &str) -> Result<RequestView, Fail> {
+        as_report(&self.client()?.get("/v1/requests", &[("what", what)]).map_err(cp)?)
+    }
+    fn approve(&self, what: &str, version: &str) -> Result<RequestView, Fail> {
+        as_report(&self.client()?.post("/v1/requests/approve", &obj(vec![("what", s(what)), ("version", s(version))])).map_err(cp)?)
+    }
+}
+
 fn digest(raw: &[String], l: &Link) -> Out {
-    let a = Args::parse(raw, &["format"], &[])?;
+    let a = Args::parse(raw, &["format"], &["all"])?;
     a.at_most(0)?;
-    let d: Digest = as_report(&l.client()?.get("/v1/digest", &[]).map_err(cp)?)?;
+    let q: &[_] = if a.flag("all") { &[("all", "true")] } else { &[] };
+    let d: Digest = as_report(&l.client()?.get("/v1/digest", q).map_err(cp)?)?;
     crate::packs::digest_output(&d, a.get("format"))
 }
 
@@ -896,7 +931,7 @@ fn transfer(raw: &[String], l: &Link) -> Out {
 
 /// Scheduled agents: claim a run, work in its slice, report the result.
 fn agent_run(raw: &[String], l: &Link) -> Out {
-    let a = Args::parse(raw, &["window", "dir", "status", "model", "tokens-in", "tokens-out", "cost", "limit"], &[])?;
+    let a = Args::parse(raw, &["window", "dir", "status", "model", "tokens-in", "tokens-out", "cost", "limit", "env"], &[])?;
     a.at_most(2)?;
     let c = l.client()?;
     let num = |k: &str| a.get(k).map_or(Ok(0i64), |v| v.parse().map_err(|_| usage(format!("--{k} needs a number."), "ord run finish --tokens-in 1200")));
@@ -947,7 +982,9 @@ fn agent_run(raw: &[String], l: &Link) -> Out {
             let work = || -> Result<(bool, ordinatio_gateway_core::Report), Fail> {
                 let state = MountState { dreaming: j.get("dreaming") == Some(&Json::Bool(true)), ..MountState::new(text(&j, "slice"), &[text(&j, "agent")]) };
                 with_gateway(&own, &dir, state, |g| block_on(g.hydrate()))?;
-                let st = Command::new(prog)
+                let mut c = Command::new(prog);
+                crate::clean::clean(&mut c, &a.all("env"));
+                let st = c
                     .args(args)
                     .current_dir(&dir)
                     .env("ORD_SERVER", &l.r.url)

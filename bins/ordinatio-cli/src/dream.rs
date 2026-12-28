@@ -5,6 +5,7 @@
 //! own version in a later pack.
 
 use crate::args::{Args, usage};
+use crate::clean::HINT;
 use crate::instance::{Fail, io_problem, problem};
 use crate::{ACTING, Global, Out, Session, gateway_output, obj, storage, strs, with_gateway};
 use ordinatio_config::RoleConfig;
@@ -18,10 +19,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const HOW: &str = "ord dream [<role>] [--with <folder>]... [-- <command>...]";
+const HOW: &str = "ord dream [<role>] [--with <folder>]... [--env <NAME>]... [-- <command>...]";
+
+/// How Claude Code signs in and which model it uses.
+const CLAUDE_ENV: &[&str] =
+    &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"];
 
 pub fn dream(raw: &[String], g: &Global) -> Out {
-    let a = Args::parse(raw, &["with"], &[])?;
+    let a = Args::parse(raw, &["with", "env"], &[])?;
     a.at_most(1)?;
     // The person's rights are needed to sync, and the agent's limits come from its role.
     if let Some(who) = g.acting.as_ref().filter(|w| w.starts_with("agent:")) {
@@ -98,6 +103,11 @@ pub fn dream(raw: &[String], g: &Global) -> Out {
         problem("NotStored", "No dreams were stored.", format!("{why} The folder {} was kept.", root.display()), format!("ord push {}", root.display()))
     };
     let mut c = Command::new(&cmd[0]);
+    let mut more = a.all("env");
+    if a.rest.is_empty() {
+        more.extend(CLAUDE_ENV);
+    }
+    crate::clean::clean(&mut c, &more);
     c.args(&cmd[1..]).arg(&task).current_dir(&root).env(ACTING, &role.principal).env("ORD_CTX", &s.inst.id);
     if g.json {
         c.stdout(Stdio::from(std::io::stderr()));
@@ -117,7 +127,7 @@ pub fn dream(raw: &[String], g: &Global) -> Out {
                 "CommandFailed",
                 "No dreams were written.",
                 format!("`{}` ended with {status}.", cmd[0]),
-                "Read what it printed above, then start again",
+                format!("Read what it printed above, then start again. {HINT}"),
             ));
         }
         return Err(kept(format!("`{}` ended with {status}.", cmd[0])));
@@ -199,7 +209,11 @@ fn choose<'a>(roles: &'a BTreeMap<String, RoleConfig>, name: Option<&str>) -> Re
 /// Claude Code, which may read the given folders and write proposals, and do nothing else unasked.
 fn claude(proposals: &[String], with: &[PathBuf]) -> Vec<String> {
     let may: Vec<String> = proposals.iter().map(|g| format!("Edit(**/{g})")).chain(["Bash(ord new:*)".into(), "Bash(ord lint:*)".into()]).collect();
-    let mut c: Vec<String> = vec!["claude".into(), "-p".into(), "--allowedTools".into(), may.join(",")];
+    // The person's own settings can allow more, and their connectors reach mail and files.
+    let own = ["--strict-mcp-config", "--setting-sources", "project"].map(String::from);
+    let mut c: Vec<String> = vec!["claude".into(), "-p".into()];
+    c.extend(own);
+    c.extend(["--allowedTools".into(), may.join(",")]);
     for d in with {
         c.extend(["--add-dir".into(), d.display().to_string()]);
     }

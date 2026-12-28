@@ -134,3 +134,13 @@ jobs:
       - run: docker build -f deploy/Dockerfile.cli -t ord .
       - run: docker run --rm ord help
       - run: docker run --rm --entrypoint ordinatio-server ordinatio-server help
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4 libssl3 libzstd1
+      - run: cargo build --release --locked -p ordinatio-cli
+      - run: PATH="$PWD/target/release:$PATH" deploy/agent/test.sh
+      - run: docker build -t ord-agent deploy/agent
+      - run: docker run --rm ord-agent claude --version
