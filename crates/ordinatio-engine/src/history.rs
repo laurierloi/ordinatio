@@ -96,13 +96,19 @@ impl<B: Backend> Engine<B> {
         self.old_text_for(ctx, d, version.unwrap_or(&d.current_version_id))?;
         let stored = |v: &str| self.version_text(ctx, d, v)?.ok_or_else(|| store_error(StoreError::NotFound));
         let mut text = stored(version.unwrap_or(&d.current_version_id))?;
+        const DECIDED: [&str; 5] = ["type", "model_policy", "no_dream", "status", "superseded_by"];
         if self.is_markdown(&d.path) {
             // The old text says how far it is trusted. Who may see and use the document, and
             // whether it still holds, was decided since, so that stays.
-            const DECIDED: [&str; 5] = ["type", "model_policy", "no_dream", "status", "superseded_by"];
             let keep = |k: &str| k != "source_trust" && (IDENTITY.contains(&k) || DECIDED.contains(&k));
             let now = stored(&d.current_version_id)?;
             text = merge_text(&String::from_utf8_lossy(&now), &String::from_utf8_lossy(&text), keep).into_bytes();
+        } else if self.described(&d.path).is_some() {
+            // The same for a description. Without these lines, the file keeps what it has.
+            let old = String::from_utf8_lossy(&text);
+            let bare =
+                merge_text("", &format!("---\n{}\n---\n", old.trim_start_matches("---\n").trim_end()), |k| IDENTITY.contains(&k) || DECIDED.contains(&k));
+            text = bare.trim_start_matches("---\n").trim_end_matches("---\n").as_bytes().to_vec();
         }
         Ok(text)
     }

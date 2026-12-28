@@ -132,33 +132,12 @@ untouched and reported. Headings are recognized in the `#` style only.
 
 **What Ordinatio enforces**, on the server for everyone, and locally for whoever goes through `ord`:
 
-- **A person decides, `ord` does the rest.** For anything that it may not do, an agent runs `ord request`.
-  The request is a proposal, so the same limits, rejections and history apply. `ord approve` shows the exact command with the
-  text it is about, and then runs it once, with the rights of the person.
-- **An approval covers exactly what was shown.** A request names each document that it touches. All of them are shown
-  with their text, together with the file or description that always goes with one, and approving names the version of each.
-  If any of them changes, the person has to look again. What cannot be shown like that cannot be
-  asked for: there are no requests for whole folders or for everything that a document links to. A file that is not a text is named instead.
-- **Three limits remain.** The command runs right after the request is closed, so what someone else saves in that instant is not
-  seen. Whoever gets access to a document also sees its later versions. And an action gets exactly the words shown, but what its
-  program reads by itself is not part of the approval.
-- **A request is stored where its document is,** and names it by address. For an action, an agent that works in several
-  domains names one with `--domain`. Only a person hears the paths and texts behind the addresses.
-- **Options, names and versions are checked when an agent asks**, since a failed command uses up the approval. If one
-  still fails, for example because the person lacks a right, the request stays closed, and `ord` prints the command.
-- **Accepting works the same way.** `ord promote … --attest-trust` without `--version` only shows the text.
-- **Other processes** are `[[actions]]` in `scriptorium.toml`, each with the hash of its program. Agents can
-  ask for one, and it starts when a person approves.
-- **Nothing is approved without a person.** Each request has a `risk` (`low` or `high`), and each decision
-  records who took it. A program that decides on requests of low risk could use both, but there is none, and `ord approve`
-  refuses everyone who is not a person.
-- **Requests are at `policy.requests_path`**, which `proposal_globs` must cover.
-- **A person sees the result before they approve:** the text as it would be stored, the text it replaces, and who can
-  read each document now. A restored text is of high risk unless the document is private, since it gets today's readers.
+- **Accepting shows the text first.** `ord promote … --attest-trust` without `--version` only shows it, and prints the command
+  that accepts exactly this version. If the text changes, the person has to look again.
 - **Only Markdown can be accepted into another document** (`--into`).
 - **Names that start with a dot are settings.** `.claude/settings.json` can start programs, and so can many others, so
   there is no list of them. A mounted folder never holds such a file from the Scriptorium, whoever stored it, and one that a program
-  makes there stays local. Elsewhere, only a person can store one. Other names that programs follow by themselves, such as
+  makes there stays local: `ord push` names it, and a folder that would be removed is kept. Elsewhere, only a person can store one. Other names that programs follow by themselves, such as
   `CLAUDE.md`, belong in `attest_globs`.
 - **`read_only` and `writable`** in `identities/` limit what a principal changes. They belong to the principal and not to
   the slice, since an agent could mount another slice. Proposals stay possible.
@@ -170,20 +149,20 @@ untouched and reported. Headings are recognized in the `#` style only.
   Comments and outside images give a warning. Whether a visible sentence is meant to mislead
   an agent is for the reader to say.
 - **`policy.max_waiting_proposals`** (20) limits how many proposals of one agent wait at a time. `ord digest` shows
-  requests first, and at most five proposals of each agent.
+  at most five proposals of each agent.
 
 **What the environment has to enforce:**
 
 | Limit | Where |
 | --- | --- |
 | Files outside the slice, and hosts on the internet | A container, such as [deploy/agent](../deploy/agent/run.sh), or the sandbox of the agent's program |
-| That an agent cannot act as you | The same, or a team server and a token. On your own computer, a program under your account can run `ord approve --as user:…`. |
+| That an agent cannot act as you | The same, or a team server and a token. On your own computer, a program under your account can run `ord promote --as user:…`. |
 | Which tools and connectors an agent has | The program that runs it, and the settings of a scheduled task |
 | What a model may cost | The account of the model's provider |
 | Who merges code | Branch protection on GitHub |
 
-- **`ord` starts programs with a clean environment:** an agent, an action or a validator gets a few harmless
-  variables such as `PATH`, and what `--env <NAME>` or `env = […]` names. This keeps secrets out of
+- **`ord` starts programs with a clean environment:** an agent gets a few harmless
+  variables such as `PATH`, and what `--env <NAME>` names. This keeps secrets out of
   its variables. It is not a sandbox: the program can still read your files.
 - **`ord dream` starts Claude Code without your own settings and connectors**, and without any from the folder. It
   passes on only its sign-in variables.

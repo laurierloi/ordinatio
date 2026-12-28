@@ -512,7 +512,8 @@ impl<B: Backend> Engine<B> {
                         "Move the file back to `{}` and read it. Then run: ord promote {} --to canonical --path {} --attest-trust --version {}",
                         d.path, d.uri, new.path, d.current_version_id
                     ),
-                    None => "Read the text. If you answer for it, write `source_trust: human_authored` into it".into(),
+                    None if self.is_markdown(&new.path) => "Read the text. If you answer for it, write `source_trust: human_authored` into it".into(),
+                    None => format!("If you answer for it, store `{}.meta.yaml` with the line `source_trust: human_authored` first", new.path),
                 },
             ));
         }
@@ -599,7 +600,7 @@ impl<B: Backend> Engine<B> {
     }
 
     /// People can look at only so many proposals, so an agent has to wait for decisions.
-    pub(crate) fn room_for_proposal(&self, ctx: &CallerContext) -> CpResult<()> {
+    fn room_for_proposal(&self, ctx: &CallerContext) -> CpResult<()> {
         if ctx.kind == PrincipalKind::Human {
             return Ok(());
         }

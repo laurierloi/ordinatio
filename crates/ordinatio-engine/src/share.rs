@@ -115,7 +115,7 @@ impl<B: Backend> Engine<B> {
 
     /// The shares of a document. Visibility and grants from before shares were recorded
     /// count as direct shares, so that they can be revoked one by one as well.
-    pub(crate) fn shares_now(&self, ctx: &CallerContext, d: &Document) -> StoreResult<Vec<Share>> {
+    fn shares_now(&self, ctx: &CallerContext, d: &Document) -> StoreResult<Vec<Share>> {
         let mut out = self.store.share_state(ctx, &d.uri)?;
         let (visibility, known) = Share::effect(&out);
         let old = |with, id: &str, can_write| Share {
@@ -260,8 +260,12 @@ impl<B: Backend> Engine<B> {
         self.cfg.domains.contains_key(domain).then(|| (domain.to_owned(), if folder.is_empty() { String::new() } else { nfc::nfc_lower(folder) + "/" }))
     }
 
-    /// Whether this instance allows such a share at all, whatever the document is.
-    pub(crate) fn may_be_given(&self, with: &[Grantee], can_write: bool) -> CpResult<()> {
+    /// Shares a document, or with `recursive` everything it links to or a whole folder.
+    /// Without `apply`, only reports what would happen.
+    pub fn share(&self, ctx: &CallerContext, what: &str, with: &[Grantee], can_write: bool, recursive: bool, apply: bool) -> CpResult<ShareReport> {
+        let _l = self.lock().map_err(store_error)?;
+        let everyone = [Grantee { with: ShareWith::Everyone, id: "*".into() }];
+        let with = if with.is_empty() { &everyone[..] } else { with };
         if with.iter().any(|g| g.with == ShareWith::Link && (g.id == "*" || !self.cfg.public_links)) {
             return Err(unprocessable(
                 "NoPublicLinks",
@@ -282,17 +286,6 @@ impl<B: Backend> Engine<B> {
                 "Add --with <name>, or leave out --write",
             ));
         }
-        Ok(())
-    }
-
-    /// Shares a document, or with `recursive` everything it links to or a whole folder.
-    /// Without `apply`, only reports what would happen.
-    pub fn share(&self, ctx: &CallerContext, what: &str, with: &[Grantee], can_write: bool, recursive: bool, apply: bool) -> CpResult<ShareReport> {
-        // Looking changes nothing, and an approval looks while it holds the lock.
-        let _l = apply.then(|| self.lock()).transpose().map_err(store_error)?;
-        let everyone = [Grantee { with: ShareWith::Everyone, id: "*".into() }];
-        let with = if with.is_empty() { &everyone[..] } else { with };
-        self.may_be_given(with, can_write)?;
         let mut r = ShareReport::default();
         let (origin, docs) = self.covered(ctx, what, recursive, &mut r)?;
         let start = Uri::parse(&origin).map(|u| u.ulid());

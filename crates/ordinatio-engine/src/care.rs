@@ -451,37 +451,14 @@ impl<B: Backend> Engine<B> {
         let today = now.to_string()[..10].to_owned();
         let updates = self.cfg.pack_updates_path.as_ref().map(|p| format!("{p}/"));
         let is_update = |d: &Document| updates.as_ref().is_some_and(|p| d.path.starts_with(p.as_str()));
-        let requests = self.requests(ctx)?;
-        let asked: BTreeSet<String> = requests.iter().map(|r| r.uri.to_string()).collect();
         let pick = |f: &dyn Fn(&Document) -> Option<DigestItem>| docs.iter().filter_map(f).collect::<Vec<_>>();
         let sections = vec![
-            (
-                "Requests waiting for your approval",
-                requests
-                    .into_iter()
-                    .map(|r| DigestItem {
-                        what: command_line(&r.command),
-                        why: format!("by {}, risk {}: {}", r.by, r.risk, r.risk_why),
-                        command: if r.problem.is_some() {
-                            format!("ord promote {} --reject \"<reason>\"    (it cannot be approved)", r.uri)
-                        } else {
-                            format!("ord approve {}", r.uri)
-                        },
-                    })
-                    .collect(),
-            ),
             (
                 "Conflicts to resolve",
                 pick(&|d| forks.contains(&d.uri.to_string()).then(|| item(d, "changed in two places".into(), format!("ord diff {}", name(d))))),
             ),
             ("Rules, skills and accepted documents that changed this week", self.followed_changes(ctx)?),
-            (
-                "Proposals waiting for review",
-                self.waiting(
-                    docs.iter().filter(|d| self.cfg.is_proposal_path(&d.path) && !is_update(d) && !asked.contains(&d.uri.to_string())).collect(),
-                    all,
-                )?,
-            ),
+            ("Proposals waiting for review", self.waiting(docs.iter().filter(|d| self.cfg.is_proposal_path(&d.path) && !is_update(d)).collect(), all)?),
             (
                 "Untrusted text outside the inbox",
                 pick(&|d| {

@@ -65,24 +65,6 @@ An agent gets its own folder with only what it may see:
 Inside that folder, `ord` acts as the agent. This prevents mistakes, but a program that runs
 under your account can still open your files. See [docs/decisions.md](docs/decisions.md).
 
-What an agent may not do itself, such as putting a rule in force or sharing a document, it can ask for:
-
-    ord request "Everyone needs this" -- promote <uri> --to canonical --type rule --path rules/naming.md
-    ord approve                                     # for you: what waits
-    ord approve <request>                           # the exact command, the risk, the reason and the text
-    ord approve <request> --version <id>            # runs exactly that, once
-    ord promote <request> --reject "<reason>"
-
-The same works for any program of yours, such as a release: name it under `[[actions]]` in
-`scriptorium.toml`. An agent asks with `ord request "<why>" --domain <domain> -- action <name>`, and it starts when you approve:
-
-    [[actions]]
-    id = "release"
-    description = "Builds a version and publishes it"
-    run = "actions/release.sh sha256:<output of sha256sum>"
-    env = ["GH_TOKEN"]                              # all that it gets of your variables
-    risk = "high"
-
 To give an agent texts that you do not trust, put it in a container. It then has its folder, and
 reaches only the hosts that you name:
 

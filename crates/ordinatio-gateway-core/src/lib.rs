@@ -79,6 +79,8 @@ pub struct Report {
     pub deleted: Vec<String>,
     /// Files with local edits that were not overwritten.
     pub kept: Vec<String>,
+    /// Files that stay in the folder, since their names start with a dot.
+    pub local: Vec<String>,
     pub conflicts: Vec<String>,
     pub errors: Vec<(String, ErrorPayload)>,
     pub warnings: Vec<(String, ErrorPayload)>,
@@ -284,8 +286,12 @@ impl<C: ControlPlane, W: Workspace> GatewayCore<'_, C, W> {
         let known: BTreeMap<String, usize> = self.state.files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
         let mut fresh: Vec<&String> = Vec::new();
         for (path, sha) in &disk {
+            if is_generated_root(path) || self.ignore.matches(path) {
+                continue;
+            }
             // Settings are local: a folder neither gets them from the Scriptorium nor adds any.
-            if is_generated_root(path) || self.ignore.matches(path) || is_settings_path(path) {
+            if is_settings_path(path) {
+                r.local.push(path.clone());
                 continue;
             }
             let Some(&i) = known.get(path) else {
@@ -311,6 +317,18 @@ impl<C: ControlPlane, W: Workspace> GatewayCore<'_, C, W> {
                 moved.insert(i);
             }
             self.send(path, from, &mut r).await?;
+        }
+        // Whatever was moved under such a name is not deleted. It comes back where it was.
+        for path in &r.local {
+            let uri = peek_uri(&self.workspace.read(path)?);
+            for &i in &missing {
+                let f = &self.state.files[i];
+                if !moved.contains(&i) && (uri.as_ref() == Some(&f.uri) || (uri.is_none() && disk[path] == f.sha256)) {
+                    moved.insert(i);
+                    self.state.files[i].path.clear();
+                    break;
+                }
+            }
         }
         let gone: Vec<usize> = missing.into_iter().filter(|i| !moved.contains(i)).collect();
         let suspicious = gone.len() > 10 && gone.len() * 2 > known.len();

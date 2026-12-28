@@ -7,7 +7,7 @@ use ordinatio_client::HttpControlPlaneClient;
 use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_core::*;
 use ordinatio_driver_sync::{DiskWorkspace, StateFile, watch};
-use ordinatio_engine::{Digest, PackReport, RequestView, ShareReport, SharedDocument, block_on, system_clock};
+use ordinatio_engine::{Digest, PackReport, ShareReport, SharedDocument, block_on, system_clock};
 use ordinatio_gateway_core::{GatewayCore, GatewayError, Keep, MountState};
 use ordinatio_net::{encode, is_safe_url};
 use ordinatio_parser::ignore::{self, Ignore};
@@ -540,9 +540,6 @@ pub fn run(cmd: &str, raw: &[String], l: Link, g: &Global) -> Option<Out> {
         "unshare" => unshare(raw, &l),
         "shares" => shares(raw, &l),
         "digest" => digest(raw, &l),
-        "request" => crate::ask::request(raw, &l),
-        "approve" => crate::ask::approve(raw, &l, g),
-        "action" => crate::ask::action(raw, None, &l.chain()[0], g.json),
         "graph" => graph(raw, &l),
         "blob" => blob(raw, &l),
         "apply" => apply(raw, &l),
@@ -830,25 +827,6 @@ fn shares(raw: &[String], l: &Link) -> Out {
     crate::shares_output(&all)
 }
 
-impl crate::ask::Requests for Link {
-    fn ask(&self, command: &[String], why: &str, domain: Option<&str>) -> Result<(String, RequestView), Fail> {
-        let j = self
-            .client()?
-            .post("/v1/requests", &obj(vec![("command", command.to_vec().to_json()), ("why", s(why)), ("domain", domain.map(str::to_owned).to_json())]))
-            .map_err(cp)?;
-        Ok((text(&j, "path").to_owned(), as_report(j.get("request").unwrap_or(&Json::Null))?))
-    }
-    fn all(&self) -> Result<Vec<RequestView>, Fail> {
-        as_report(&self.client()?.get("/v1/requests", &[]).map_err(cp)?)
-    }
-    fn one(&self, what: &str) -> Result<RequestView, Fail> {
-        as_report(&self.client()?.get("/v1/requests", &[("what", what)]).map_err(cp)?)
-    }
-    fn approve(&self, what: &str, version: &str) -> Result<RequestView, Fail> {
-        as_report(&self.client()?.post("/v1/requests/approve", &obj(vec![("what", s(what)), ("version", s(version))])).map_err(cp)?)
-    }
-}
-
 fn digest(raw: &[String], l: &Link) -> Out {
     let a = Args::parse(raw, &["format"], &["all"])?;
     a.at_most(0)?;
@@ -1005,7 +983,9 @@ fn agent_run(raw: &[String], l: &Link) -> Out {
             own.client()?.post("/v1/runs/finish", &result(if good { "succeeded" } else { "failed" })?).map_err(cp)?;
             let (ok, r) = r?;
             let mut o = gateway_output(&r);
-            if good && a.get("dir").is_none() {
+            if good && !r.local.is_empty() {
+                o.text.push_str(&format!("The folder {} was kept, because not everything in it was sent.\n", dir.display()));
+            } else if good && a.get("dir").is_none() {
                 StateFile::new(&own.data, &dir.canonicalize().unwrap_or_else(|_| dir.clone())).remove();
                 let _ = fs::remove_dir_all(&dir);
             } else if !good {

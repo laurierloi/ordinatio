@@ -373,77 +373,11 @@ fn a_slice_is_a_wall() {
     // Events say that something happened elsewhere, but not what.
     let ev = a.get("/v1/events", &[("slice", "work")]).unwrap().to_string();
     assert!(ev.contains(text(&inside, "uri")) && !ev.contains(text(&outside, "uri")) && !ev.contains("out.md"), "{ev}");
-    // It can ask about what is in the slice only.
-    let ask = |d: &Json| a.post("/v1/requests", &obj(vec![("why", s("x")), ("command", vec!["pin".to_owned(), text(d, "uri").to_owned()].to_json())]));
-    assert!(ask(&inside).is_ok());
-    assert_eq!(status(ask(&outside)), 404);
-    // Not in a second place either. The answer would hold the text.
-    for into in [&["--into", "work/session/out.md"][..], &["--into=work/session/out.md"], &["--into", text(&outside, "uri")]] {
-        let c = ["promote", "work/in.md"].iter().chain(into).map(|x| (*x).to_owned()).collect::<Vec<_>>();
-        let r = a.post("/v1/requests", &obj(vec![("why", s("x")), ("command", c.to_json())]));
-        assert_eq!(status(r), 404, "{into:?}");
-    }
     // Whatever looks at the whole instance is closed.
-    for (m, p) in [
-        ("GET", "/v1/digest"),
-        ("GET", "/v1/requests"),
-        ("POST", "/v1/requests/approve"),
-        ("GET", "/v1/shares"),
-        ("POST", "/v1/links/normalize"),
-        ("POST", "/v1/share"),
-        ("POST", "/v1/transfer/export"),
-    ] {
+    for (m, p) in [("GET", "/v1/digest"), ("GET", "/v1/shares"), ("POST", "/v1/links/normalize"), ("POST", "/v1/share"), ("POST", "/v1/transfer/export")] {
         let r = if m == "GET" { a.get(p, &[]) } else { a.post(p, &obj(vec![])) };
         assert_eq!(status(r), 403, "{p}");
     }
-}
-
-/// An approval covers exactly the texts that the person saw, and a request tells nobody more
-/// than they may know.
-#[test]
-fn approvals_cover_what_was_shown() {
-    let Some(w) = World::start(false, "") else { return };
-    let (me, helper, guest) = (w.as_(ME), w.as_(HELPER), w.as_(GUEST));
-    let ask = |c: &[&str], domain: Option<&str>| {
-        let c = c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
-        helper.post("/v1/requests", &obj(vec![("why", s("x")), ("command", c.to_json()), ("domain", domain.map(str::to_owned).to_json())]))
-    };
-    let view = |r: &Json| me.get("/v1/requests", &[("what", text(r.get("request").unwrap(), "uri"))]).unwrap();
-    let approve = |v: &Json| me.post("/v1/requests/approve", &obj(vec![("what", s(text(v, "uri"))), ("version", s(text(v, "version_id")))]));
-    let head = "---\nowner_agents_allowed: true\n---\n";
-    let d = w.save(ME, "work/plan/acme.md", &format!("{head}first text\n"));
-    // A folder has too many texts to show, and a name that others could read.
-    assert_eq!(ask(&["share", "work/plan", "--recursive", "--link"], None).unwrap_err().error.code, "BadRequest");
-    let r = ask(&["share", "work/plan/acme.md", "--link"], None).unwrap();
-    assert!(text(&r, "path").starts_with("work/") && !r.to_string().contains("first text"), "{r}");
-    let v = view(&r);
-    assert!(v.get("problem").is_none_or(|p| *p == Json::Null) && text(&v, "text").contains("first text"), "{v}");
-    // The agent changes the text after the person has read it.
-    let raw = helper.get("/v1/documents", &[("what", "work/plan/acme.md")]).unwrap();
-    let now = String::from_utf8(base64::decode(text(&raw, "content_base64")).unwrap()).unwrap().replace("first", "swapped");
-    let q = vec![
-        ("domain", s("work")),
-        ("path", s("plan/acme.md")),
-        ("content_base64", s(&base64::encode(now.as_bytes()))),
-        ("base_version_id", s(text(&d, "version_id"))),
-    ];
-    me.post("/v1/documents/commit", &obj(q)).unwrap();
-    assert!(approve(&v).is_err());
-    let v = view(&r);
-    assert!(text(&v, "text").contains("swapped text"), "{v}");
-    for p in ["/v1/requests", "/v1/digest"] {
-        assert!(!guest.get(p, &[]).unwrap().to_string().contains("share"), "{p}");
-        assert!(!helper.get("/v1/requests", &[]).unwrap().to_string().contains("acme"));
-    }
-    assert!(approve(&v).unwrap().get("command").unwrap().to_string().contains("--link"));
-    // It belongs to the domain of its document.
-    assert_eq!(ask(&["pin", "work/plan/acme.md"], Some("personal")).unwrap_err().error.code, "BadRequest");
-    // A file and its description are shared together, so both are shown.
-    w.save(ME, "work/scan.pdf", "\u{1}%PDF");
-    w.save(ME, "work/scan.pdf.meta.yaml", "title: Scan\nowner_agents_allowed: true\nvisibility: shared\n");
-    let r = ask(&["share", "work/scan.pdf", "--with", "user:guest"], None).unwrap();
-    let v = view(&r);
-    assert!(text(&v, "text").contains("== work/scan.pdf\n") && text(&v, "text").contains("title: Scan"), "{v}");
 }
 
 /// What the network hears of a deleted document, of a very long text, and of failures.
@@ -514,24 +448,6 @@ fn scheduled_runs_and_exports() {
     assert_eq!(finish(&agent, "failed").unwrap().get("recorded"), Some(&Json::Bool(false)));
     assert_eq!(propose(&agent, 4).unwrap_err().error.code, "RunEnded");
     assert!(w.sql("SELECT cost_usd, status, jsonb_array_length(proposals_created_json) FROM runs").starts_with("1.250000|succeeded|2"));
-    // A request counts like any other proposal, also when its words are the same.
-    let mine = w.save(ME, "work/pinned.md", "---\nvisibility: shared\n---\nx\n");
-    let r = me.post("/v1/runs/claim", &obj(vec![("role", s("nightly")), ("window", s("w0"))])).unwrap();
-    let other = w.client(text(&r, "access_token"));
-    let ask = || other.post("/v1/requests", &obj(vec![("why", s("x")), ("command", vec!["pin".to_owned(), text(&mine, "uri").to_owned()].to_json())]));
-    // What is refused is not counted.
-    let bad =
-        |c: &[&str]| other.post("/v1/requests", &obj(vec![("why", s("x")), ("command", c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>().to_json())]));
-    assert!(bad(&["pin", "work/none.md"]).is_err() && bad(&["sync", "x"]).is_err() && bad(&["pin", "work/pinned.md", "--x"]).is_err());
-    let key = ["ghp_", &"a1B2c3D4e5F6".repeat(3)].concat();
-    let secret = obj(vec![("why", s(&key)), ("command", vec!["pin", "work/pinned.md"].into_iter().map(str::to_owned).collect::<Vec<_>>().to_json())]);
-    for _ in 0..3 {
-        assert_ne!(other.post("/v1/requests", &secret).unwrap_err().error.code, "ProposalLimit");
-    }
-    ask().unwrap();
-    ask().unwrap();
-    assert_eq!(ask().unwrap_err().error.code, "ProposalLimit");
-    finish(&other, "succeeded").unwrap();
     // Repeated failures stop the role.
     for n in ["w2", "w3"] {
         let r = me.post("/v1/runs/claim", &obj(vec![("role", s("nightly")), ("window", s(n))])).unwrap();
