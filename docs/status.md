@@ -1,8 +1,8 @@
 # Status against the specification
 
 "Tested" means that an automated test in this repository checks it, and that it passed on
-Linux on 25 December 2026. On GitHub, the same tests run on Linux and macOS, those with
-PostgreSQL on Linux, and on Windows all except those of the server.
+Linux on 25 December 2026. On GitHub, the same tests run on Linux, also with
+PostgreSQL, and on Windows all except those of the server. On macOS they run only by hand.
 
 ## Not verified
 
@@ -15,7 +15,7 @@ PostgreSQL on Linux, and on Windows all except those of the server.
 | Google Drive, Dropbox and other storage through rclone | Tested with the real `rclone` on a folder of the same computer, with and without hashes. No online storage was used, so its delays, limits and doubled names are untested. |
 | PgBouncer | Tested with a stand-in pooler in transaction mode, two connections for each login. `import`, `fsck` and `/readyz` were also tried by hand with the PgBouncer of `deploy/`. |
 | Containers in `deploy/` | Both images build and start on GitHub. On 26 December 2026, the steps of [server.md](server.md) were followed on one Linux machine up to a running server behind its proxy, with `import` and `fsck`. The programs were copied into another base image than the one of `Dockerfile.server`, the address was `localhost`, and nobody signed in. No automated test repeats this. |
-| macOS | The server was tested there only without a database. The keychain commands are untested. |
+| macOS | Since 28 December 2026, GitHub tests it only when someone starts the workflow `macos`. The server was tested there only without a database. The keychain commands are untested. |
 | Windows | `ord` is built and tested there on GitHub. Nobody has used it on a real computer yet, and signing in to a server from there is untested. |
 
 ## Exit gates
