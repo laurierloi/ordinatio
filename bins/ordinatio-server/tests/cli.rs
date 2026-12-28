@@ -139,6 +139,49 @@ fn working_with_a_server() {
     assert!(graph.contains("references"), "{graph}");
     l.ok(&["pin", "work/plan.md"]);
 
+    // An agent asks for what it may not do. The person reads it, and approves exactly that.
+    l.write("m/work/inbox/proposals/stripes.md", "---\nvisibility: shared\n---\n# Stripes\n\nZebras have stripes.\n");
+    l.ok(&["push", "m"]);
+    let promote = ["promote", "work/inbox/proposals/stripes.md", "--to", "canonical", "--path", "rules/stripes.md"];
+    assert!(l.fails(&[&promote[..], &["--as", "agent:helper"]].concat()).contains("ord request"));
+    let t = l.ok(&[&["request", "Finished", "--as", "agent:helper", "--"], &promote[..]].concat());
+    let r = t.trim_end().rsplit(' ').next().unwrap().to_owned();
+    assert!(l.ok(&["digest"]).contains("Requests waiting for your approval (1)") && l.ok(&["approve"]).contains(&r));
+    let t = l.ok(&["approve", &r]);
+    assert!(t.contains("agent:helper") && t.contains("| Finished") && t.contains("| Zebras have stripes."), "{t}");
+    let version = t.split(" --version ").last().unwrap().split_whitespace().next().unwrap().to_owned();
+    l.fails(&["approve", &r, "--version", &version, "--as", "agent:helper"]);
+    assert!(l.ok(&["approve", &r, "--version", &version]).contains("Promoted to"));
+    assert!(l.ok(&["show", "work/rules/stripes.md"]).contains("Zebras"));
+    l.fails(&["approve", &r, "--version", &version]);
+    l.ok(&["push", "m"]);
+    // A program runs on the person's computer, which must know the same one as the server.
+    #[cfg(unix)]
+    {
+        let t = l.ok(&["request", "Finished", "--domain", "work", "--as", "agent:helper", "--", "action", "release", "1.0"]);
+        let r = t.trim_end().rsplit(' ').next().unwrap().to_owned();
+        let t = l.ok(&["approve", &r]);
+        let version = t.split(" --version ").last().unwrap().split_whitespace().next().unwrap().to_owned();
+        let go = |config: &[&str]| {
+            let o = l.cmd(&[&["approve", &r, "--version", &version][..], config].concat()).env("HOME", &l.dir).output().unwrap();
+            (o.status.success(), String::from_utf8(o.stderr).unwrap())
+        };
+        assert!(go(&[]).1.contains("--config is missing"));
+        let repo = w.dir.join("config");
+        let other = l.dir.join("other");
+        let copied = Command::new("cp").arg("-R").args([&repo, &other]).status().unwrap();
+        assert!(copied.success());
+        let toml = fs::read_to_string(other.join("scriptorium.toml")).unwrap();
+        fs::write(other.join("scriptorium.toml"), toml.replace("actions/release.sh sha256:", "actions/other.sh sha256:")).unwrap();
+        let t = go(&["--config", other.to_str().unwrap()]);
+        assert!(!t.0 && t.1.contains("another program"), "{t:?}");
+        // The request is still open after both.
+        let t = go(&["--config", repo.to_str().unwrap()]);
+        assert!(t.0, "{t:?}");
+        assert_eq!(l.read("ran"), "1.0\n");
+        assert!(!go(&["--config", repo.to_str().unwrap()]).0);
+    }
+
     // Two people edit: the second sees both texts and chooses.
     let d = Laptop::new(&w, "desktop");
     d.login("idp", "1001");

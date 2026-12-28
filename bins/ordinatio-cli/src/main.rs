@@ -4,6 +4,7 @@
 //! 0 success, 1 failure, 2 differences found by `ord diff`.
 
 mod args;
+mod ask;
 mod bundle;
 mod clean;
 mod diff;
@@ -23,7 +24,9 @@ use instance::{Fail, Instance, io_problem, problem};
 use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_core::*;
 use ordinatio_driver_sync::{DiskWorkspace, StateFile, watch, watch_every};
-use ordinatio_engine::{Engine, History, Resolution, Severity, ShareItem, ShareReport, SharedDocument, Skipped, SyncReport, block_on};
+use ordinatio_engine::{
+    Engine, History, REQUESTABLE, Resolution, Severity, ShareItem, ShareReport, SharedDocument, Skipped, SyncReport, block_on, command_line,
+};
 use ordinatio_gateway_core::{GatewayCore, GatewayError, Keep, MountState, Report};
 use ordinatio_parser::conditional;
 use ordinatio_parser::ignore::Ignore;
@@ -61,6 +64,12 @@ Every day
   ord pin <uri|path> [--off]
   ord hold <uri|path> [--off]                 Legal hold: never expires, cannot be erased
   ord digest [--all] [--format md|json]       What needs your attention
+Asking and approving
+  ord request \"<why>\" -- promote <proposal> ...  Ask a person to accept a proposal
+  ord request \"<why>\" [--domain <domain>] -- action <name> [<argument>...]
+  ord approve [<request>]                     What waits for you, or one request with its text
+  ord approve <request> --version <id>        Run exactly that, once, with your rights
+  ord action [<name> [<argument>...]]         Start a process that scriptorium.toml names
 Sharing your own documents
   ord share <uri|path> [--with <person|group:name>]... [--write]
                                               With everyone, or with those named
@@ -190,7 +199,10 @@ fn main() -> ExitCode {
         }
     }
     keep.append(&mut tail);
-    let r = who_acts(keep.first().map_or("", String::as_str), acting).and_then(|acting| run(&keep, &Global { ctx, acting, json }));
+    let r = who_acts(keep.first().map_or("", String::as_str), acting).and_then(|acting| {
+        let agent = acting.as_ref().is_some_and(|a| a.starts_with("agent:"));
+        run(&keep, &Global { ctx, acting, json }).map_err(|e| if agent { suggest_request(e, &keep) } else { e })
+    });
     let mut out = std::io::stdout().lock();
     // A closed pipe, as in `ord search x | head`, is not an error.
     let (code, _) = match r {
@@ -206,6 +218,14 @@ fn main() -> ExitCode {
         ),
     };
     ExitCode::from(code)
+}
+
+/// An agent that may not do something can ask for it instead of giving up.
+fn suggest_request(mut e: Fail, a: &[String]) -> Fail {
+    if a.first().is_some_and(|c| REQUESTABLE.contains(&c.as_str())) && ["Forbidden", "PersonNeeded"].contains(&e.code.as_str()) {
+        e.fix_command = format!("Ask a person: ord request \"<why>\" -- {}", command_line(a).trim_start_matches("ord "));
+    }
+    e
 }
 
 /// Whoever a program was started for. `ord mount --ephemeral` and `ord run exec` set it.
@@ -360,6 +380,12 @@ fn run(a: &[String], g: &Global) -> Out {
         "pack" => packs::pack(rest, g),
         "migrate-docs" => packs::migrate_docs(rest, g),
         "digest" => packs::digest(rest, g),
+        "request" => ask::request(rest, &g.open()?),
+        "approve" => ask::approve(rest, &g.open()?, g),
+        "action" => {
+            let s = g.open()?;
+            ask::action(rest, Some(&s.e.cfg), &s.chain[0], g.json)
+        }
         "snapshot" => {
             Args::parse(rest, &[], &[])?.at_most(0)?;
             let p = g.open()?.e.snapshot().map_err(st)?;
@@ -396,16 +422,19 @@ fn init(raw: &[String]) -> Out {
         Some(r) => Some(storage::Remote::set(&inst.data, &inst.id, r).map_err(storage::init_again)?),
         None => storage::Remote::load(&inst.data)?,
     };
+    let unused = e.store.all_documents().map_err(st)?.is_empty();
     let r = storage::take_in(&e, &ctx, remote.as_ref()).map_err(storage::init_again)?;
-    // Starter documents are rules and skills. Who may not release those leaves missing ones to someone who may.
-    let may_seed = ctx.capabilities.contains(&Capability::DocPromoteCanonical);
+    // Starter documents are rules and skills. Only a new instance gets them here, from someone who may release them.
+    // Joining one that is in use changes nothing: that takes `ord apply`, which can show its changes first.
+    let new = unused && r.received == 0;
+    let may_seed = new && ctx.capabilities.contains(&Capability::DocPromoteCanonical);
     let seeded = if r.waiting.is_empty() && may_seed { e.seed(&ctx).map_err(cp)? } else { vec![] };
     let mut text = format!("Instance `{}` is ready in {}\nYou are {} on {}\n", inst.id, inst.settings.sync_dir, inst.settings.principal, inst.settings.machine);
     if !seeded.is_empty() {
         text.push_str(&format!("Added {} starter documents\n", seeded.len()));
     }
-    if !may_seed {
-        text.push_str("If starter documents are missing, a person can add them with `ord apply`\n");
+    if !may_seed && e.apply_packs(&ctx, true).is_ok_and(|p| !p.created.is_empty()) {
+        text.push_str("Some starter documents are missing here. A person can list them with `ord apply --dry-run` and add them with `ord apply`\n");
     }
     if let Some(r) = &remote {
         text.push_str(&format!("It is exchanged with {}\n", r.remote));
@@ -897,15 +926,6 @@ fn promote(raw: &[String], g: &Global) -> Out {
 }
 
 const PROMOTE: &[&str] = &["to", "type", "domain", "path", "reject", "into", "version"];
-
-/// The command as someone would type it.
-fn command_line(args: &[String]) -> String {
-    let quote = |a: &String| {
-        let plain = !a.is_empty() && a.chars().all(|c| c.is_alphanumeric() || "-_./:=@+,".contains(c));
-        if plain { a.clone() } else { format!("'{}'", a.replace('\'', "'\\''")) }
-    };
-    format!("ord {}", args.iter().map(quote).collect::<Vec<_>>().join(" "))
-}
 
 /// Nobody can answer for a text that they were not shown. So without a version, the text is
 /// shown, and the command that accepts exactly this version.

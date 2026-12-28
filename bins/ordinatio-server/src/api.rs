@@ -288,13 +288,19 @@ impl App {
     /// Saves a document, and counts it if it is a proposal of a scheduled run.
     fn commit(&self, c: &Caller, q: CommitRequest) -> CpResult<CommitResponse> {
         let path = nfc::nfc_lower(&q.path);
-        if let Some(run) = &c.claims.run
-            && self.engine.cfg.is_proposal_path(&path)
-        {
+        if self.engine.cfg.is_proposal_path(&path) {
+            self.count_proposal(c, &format!("{}/{path}", q.domain))?;
+        }
+        block_on(self.engine.commit(&c.ctx, q))
+    }
+
+    /// A scheduled run may make only so many proposals.
+    fn count_proposal(&self, c: &Caller, what: &str) -> CpResult<()> {
+        if let Some(run) = &c.claims.run {
             let gone = || fail(403, "RunEnded", "The run has ended.", "Its lease is over, or its result was reported.", "Claim the next run");
             let (role, _) = self.engine.store.open_run(run).map_err(storage)?.ok_or_else(gone)?;
             let max = self.engine.cfg.roles.get(&role).map_or(0, |r| r.max_proposals);
-            if !self.engine.store.count_proposal(run, &format!("{}/{path}", q.domain), max).map_err(storage)? {
+            if !self.engine.store.count_proposal(run, what, max).map_err(storage)? {
                 return Err(fail(
                     422,
                     "ProposalLimit",
@@ -304,7 +310,7 @@ impl App {
                 ));
             }
         }
-        block_on(self.engine.commit(&c.ctx, q))
+        Ok(())
     }
 
     /// Events for a slice. A token with walls hears that something changed elsewhere,
@@ -379,6 +385,11 @@ impl App {
                 }
                 place(&q.domain, &key)
             }
+            // The person who decides sees all of it. Here, only what it is about matters.
+            ("POST", "/v1/requests") => match Fields(j).list("command").as_slice() {
+                command if command.len() < 2 => Err(hidden("The document")),
+                command => ordinatio_engine::documents_of(command).into_iter().try_for_each(own),
+            },
             ("POST", "/v1/documents/promote") => {
                 let q: PromoteRequest = decode(j)?;
                 let u = q.uri.to_string();
@@ -499,6 +510,16 @@ impl App {
                 obj(vec![("rejected", s(what()?))])
             }
             ("POST", "/v1/documents/accept") => e.accept_into(ctx, what()?, f.need("into")?, f.opt("version"), f.flag("attest_trust"))?.to_json(),
+            ("GET", "/v1/requests") => match f.opt("what") {
+                Some(x) => e.request_view(ctx, x)?.to_json(),
+                None => e.requests(ctx)?.to_json(),
+            },
+            ("POST", "/v1/requests") => {
+                let command = f.list("command");
+                let (path, r) = e.request(ctx, &command, f.need("why")?, f.opt("domain"), |path| self.count_proposal(c, path))?;
+                obj(vec![("path", s(&path)), ("request", e.request_view(ctx, &r.uri.to_string())?.to_json())])
+            }
+            ("POST", "/v1/requests/approve") => e.approve(ctx, what()?, f.need("version")?)?.to_json(),
             ("POST", "/v1/documents/new") => {
                 let n = e.from_template(f.need("type")?, f.need("title")?, f.need("domain")?, f.opt("project"))?;
                 obj(vec![("path", s(&n.path)), ("text", s(&n.text))])

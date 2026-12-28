@@ -132,6 +132,23 @@ impl<B: Backend> Engine<B> {
             .map_err(|e| ControlPlaneError::unprocessable(e.payload(&d.path)))
     }
 
+    /// Whether the text of a proposal may go into a document, whatever it says.
+    pub(crate) fn may_accept(&self, ctx: &CallerContext, p: &Document, d: &Document, attest: bool) -> CpResult<()> {
+        ordinatio_policy::check_promotion(ctx, p.source_trust, self.cfg.needs_attestation(&d.path), attest).map_err(|e| denied(&e))?;
+        if d.visibility != Visibility::Private {
+            ordinatio_policy::may_publish(ctx, p).map_err(|e| denied(&e))?;
+        }
+        if p.upstream_acl_json.is_some() && p.upstream_acl_json != d.upstream_acl_json {
+            return Err(unprocessable(
+                "UpstreamLimits",
+                "The proposal was not accepted.",
+                "Its text comes from a system that limits who may read it, and the document has other limits.",
+                format!("ord promote {} --to working --derived", p.uri),
+            ));
+        }
+        Ok(())
+    }
+
     /// Replaces a document's text with that of a proposal, and removes the proposal.
     /// Address, owner and access of the document stay as they are. With `version`, only that
     /// version of the proposal is accepted, and with `<proposal>.<document>` it also
@@ -160,18 +177,7 @@ impl<B: Backend> Engine<B> {
                 "Use the address of a proposal",
             ));
         }
-        ordinatio_policy::check_promotion(ctx, p.source_trust, self.cfg.needs_attestation(&d.path), attest).map_err(|e| denied(&e))?;
-        if d.visibility != Visibility::Private {
-            ordinatio_policy::may_publish(ctx, &p).map_err(|e| denied(&e))?;
-        }
-        if p.upstream_acl_json.is_some() && p.upstream_acl_json != d.upstream_acl_json {
-            return Err(unprocessable(
-                "UpstreamLimits",
-                "The proposal was not accepted.",
-                "Its text comes from a system that limits who may read it, and the document has other limits.",
-                format!("ord promote {} --to working --derived", p.uri),
-            ));
-        }
+        self.may_accept(ctx, &p, &d, attest)?;
         let text = self.accepted_text(&p, &d, attest)?;
         let shown = d.display_path.clone().unwrap_or_else(|| d.path.clone());
         let r = self.save(ctx, &d.domain, &shown, &text, Some(&d.current_version_id), SaveOptions::default())?;
@@ -462,6 +468,8 @@ impl<B: Backend> Engine<B> {
         let today = now.to_string()[..10].to_owned();
         let updates = self.cfg.pack_updates_path.as_ref().map(|p| format!("{p}/"));
         let is_update = |d: &Document| updates.as_ref().is_some_and(|p| d.path.starts_with(p.as_str()));
+        let requests = self.requests(ctx)?;
+        let asked: BTreeSet<String> = requests.iter().map(|r| r.uri.to_string()).collect();
         // Where a text came from outside, what it hides matters as much as in a proposal.
         let noted = |d: &Document, why: &str| match self.hidden_note(ctx, d) {
             Ok(Some(h)) => format!("{why}, {h}"),
@@ -470,11 +478,29 @@ impl<B: Backend> Engine<B> {
         let pick = |f: &dyn Fn(&Document) -> Option<DigestItem>| docs.iter().filter_map(f).collect::<Vec<_>>();
         let sections = vec![
             (
+                "Requests waiting for your approval",
+                requests
+                    .into_iter()
+                    .map(|r| DigestItem {
+                        what: command_line(&r.command),
+                        why: format!("by {}, risk {}: {}{}", r.by, r.risk, r.risk_why, if r.problem.is_some() { ", but it cannot be approved" } else { "" }),
+                        command: format!("ord approve {}", r.uri),
+                    })
+                    .collect(),
+            ),
+            (
                 "Conflicts to resolve",
                 pick(&|d| forks.contains(&d.uri.to_string()).then(|| item(d, "changed in two places".into(), format!("ord diff {}", name(d))))),
             ),
             ("Rules, skills and accepted documents that changed this week", self.followed_changes(ctx)?),
-            ("Proposals waiting for review", self.waiting(ctx, docs.iter().filter(|d| self.cfg.is_proposal_path(&d.path) && !is_update(d)).collect(), all)?),
+            (
+                "Proposals waiting for review",
+                self.waiting(
+                    ctx,
+                    docs.iter().filter(|d| self.cfg.is_proposal_path(&d.path) && !is_update(d) && !asked.contains(&d.uri.to_string())).collect(),
+                    all,
+                )?,
+            ),
             (
                 "Untrusted text outside the inbox",
                 pick(&|d| {

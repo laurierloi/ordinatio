@@ -6,8 +6,8 @@ handling and a graph behind them. It implements the design specification
 
 > **Early software: expect bugs, and keep a backup of your notes.** Please report what you find.
 >
-> - GitHub runs the tests on Linux, macOS and Windows, but nobody has used `ord` on a real Windows
->   computer yet, and the team server is not tested there.
+> - GitHub runs the tests on Linux and Windows, but nobody has used `ord` on a real Windows
+>   computer yet, and the team server is not tested there. On macOS they run only by hand.
 > - Syncing with the real Google Drive or Dropbox was never tested, only with stand-ins.
 > - Do not put the team server on the internet yet. Nobody outside the project has reviewed its
 >   sign-in, token and access code.
@@ -32,8 +32,8 @@ Needs a recent stable Rust and a few system libraries. On Debian and Ubuntu:
 Nothing is downloaded during the build.
 
 `deploy/self-contained.sh` builds an `ord` that needs none of these libraries where it runs.
-GitHub builds one for Linux, macOS and Windows with every change; see the artifacts of the
-latest run of `ci`.
+GitHub builds one for Linux and Windows with every change; see the artifacts of the latest run
+of `ci`. For macOS, start the workflow `macos` by hand.
 
     cargo build --release -p ordinatio-cli
     cp -r examples/scriptorium-personal ~/my-scriptorium      # then edit identities/ and domains/
@@ -64,6 +64,27 @@ An agent gets its own folder with only what it may see:
 
 Inside that folder, `ord` acts as the agent. This prevents mistakes, but a program that runs
 under your account can still open your files. See [docs/decisions.md](docs/decisions.md).
+
+What an agent may not do itself, such as putting a rule in force, it can ask for:
+
+    ord request "Everyone needs this" -- promote <proposal> --to canonical --type rule --path rules/naming.md
+    ord approve                                     # for you: what waits
+    ord approve <request>                           # the exact command, the risk, the reason and the text
+    ord approve <request> --version <id>            # runs exactly that, and closes the request
+    ord promote <request> --reject "<reason>"
+
+The same works for any program of yours, such as a release: name it under `[[actions]]` in
+`scriptorium.toml`. An agent asks with `ord request "<why>" --domain <domain> -- action <name>`, and it starts when you approve:
+
+    [[actions]]
+    id = "release"
+    description = "Builds a version and publishes it"
+    run = "actions/release.sh sha256:<output of sha256sum>"
+    env = ["GH_TOKEN"]                              # all that it gets of your variables
+    risk = "high"
+
+If you share a folder between computers without a server, let it finish syncing before you approve: until then, another
+computer does not know that a request is closed. Those are the two things that an agent can ask for so far. Sharing, restoring and deleting for good are still yours to start.
 
 To give an agent texts that you do not trust, put it in a container. It then has its folder, and
 reaches only the hosts that you name:

@@ -1,8 +1,8 @@
 # Status against the specification
 
 "Tested" means that an automated test in this repository checks it, and that it passed on
-Linux on 25 December 2026. On GitHub, the same tests run on Linux and macOS, those with
-PostgreSQL on Linux, and on Windows all except those of the server.
+Linux on 25 December 2026. On GitHub, the same tests run on Linux, also with
+PostgreSQL, and on Windows all except those of the server. On macOS they run only by hand.
 
 ## Not verified
 
@@ -15,7 +15,7 @@ PostgreSQL on Linux, and on Windows all except those of the server.
 | Google Drive, Dropbox and other storage through rclone | Tested with the real `rclone` on a folder of the same computer, with and without hashes. No online storage was used, so its delays, limits and doubled names are untested. |
 | PgBouncer | Tested with a stand-in pooler in transaction mode, two connections for each login. `import`, `fsck` and `/readyz` were also tried by hand with the PgBouncer of `deploy/`. |
 | Containers in `deploy/` | Both images build and start on GitHub. On 26 December 2026, the steps of [server.md](server.md) were followed on one Linux machine up to a running server behind its proxy, with `import` and `fsck`. The programs were copied into another base image than the one of `Dockerfile.server`, the address was `localhost`, and nobody signed in. No automated test repeats this. |
-| macOS | The server was tested there only without a database. The keychain commands are untested. |
+| macOS | Since 28 December 2026, GitHub tests it only when someone starts the workflow `macos`. The server was tested there only without a database. The keychain commands are untested. |
 | Windows | `ord` is built and tested there on GitHub. Nobody has used it on a real computer yet, and signing in to a server from there is untested. |
 
 ## Exit gates
@@ -44,7 +44,7 @@ PostgreSQL on Linux, and on Windows all except those of the server.
 | INV-04 | `mounted_slices`, `the_index_may_not_live_in_the_synced_folder` |
 | INV-05, INV-06 | `identity_tables_are_guarded`, `folders_that_others_obey`, `row_security_refuses_forbidden_writes` |
 | INV-07 | `row_security_matches_the_policy_crate`, `slices_privacy_and_conditions`, `a_derived_copy_publishes`, `deleted_documents_stay_hidden`, `nothing_leaks_at_the_edges` |
-| INV-08 | `agents_stay_below_their_ceiling`, `delegation_only_narrows`, `a_slice_is_a_wall`, `programs_of_an_agent_stay_the_agent`, and a database trigger |
+| INV-08 | `agents_stay_below_their_ceiling`, `requests_cannot_smuggle_anything`, `delegation_only_narrows`, `a_slice_is_a_wall`, `programs_of_an_agent_stay_the_agent`, and a database trigger |
 | INV-09 | `random_documents_match_an_independent_model`, `cutting_or_damaging_a_document_never_reveals_guarded_text` |
 | INV-10 | `crashes_at_every_step_recover` |
 | INV-11 | The same engine passes `control_plane_contract` locally and behind the server |
@@ -70,7 +70,8 @@ allows 250 ms). Saving over HTTP takes about 10 ms for each document.
 | Remotes through rclone | `crates/ordinatio-driver-rclone/tests/exchange.rs`, with a simulation of three machines and edits on the remote, and `bins/ordinatio-cli/tests/remote.rs` |
 | Older versions and deleted documents: `ord log`, `ord show`, `ord restore` (FR-02) | `history_brings_texts_back`, `restoring_reveals_nothing`, `versions_come_back`, `working_with_a_server` |
 | Summaries and outdated marks in the index (FR-12) | `outdated_documents_are_marked` |
-| Questions as searches (FR-11) | The store contract on both databases. Sixteen questions about these documents must find at least 13 answers among the first five results. On 28 December 2026 all 16 did, with both. |
+| Requests that a person approves, and processes that start that way | `a_person_approves_what_an_agent_asks_for`, `an_approval_is_not_spent_on_what_cannot_work`, `what_is_shown_is_what_is_stored`, `a_server_cannot_start_what_was_not_shown`, `requests_tell_nobody_more`, `an_approved_action_runs_once_and_clean`, `working_with_a_server` |
+| Questions as searches (FR-11) | The store contract on both databases. Sixteen questions about these documents must find at least 13 answers among the first five results. On 28 December 2026 it was 16 with SQLite and 15 with PostgreSQL. |
 | Limits for agents: instruction files, read-only documents, hidden text, trust, waiting proposals | `bins/ordinatio-cli/tests/safety.rs`, `hidden_text_is_found`. Each test plays an agent that has been misled. |
 | An agent in a container | `deploy/agent/test.sh`, on GitHub with every change. It plays a hostile agent in a small image. The image with Claude Code is built there too, but nobody has worked with Claude Code in it yet. |
 | Links that open without signing in | `links_open_without_signing_in`, `working_with_a_server` |

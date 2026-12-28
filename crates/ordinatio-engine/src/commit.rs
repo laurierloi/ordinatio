@@ -631,7 +631,7 @@ impl<B: Backend> Engine<B> {
     }
 
     /// People can look at only so many proposals, so an agent has to wait for decisions.
-    fn room_for_proposal(&self, ctx: &CallerContext) -> CpResult<()> {
+    pub(crate) fn room_for_proposal(&self, ctx: &CallerContext) -> CpResult<()> {
         if ctx.kind == PrincipalKind::Human {
             return Ok(());
         }

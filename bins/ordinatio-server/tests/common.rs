@@ -196,6 +196,13 @@ impl World {
 
         let repo = dir.join("config");
         copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scriptorium-personal"), &repo);
+        let program = "#!/bin/sh\necho \"$1\" >> \"$HOME/ran\"\n";
+        fs::create_dir_all(repo.join("actions")).unwrap();
+        fs::write(repo.join("actions/release.sh"), program).unwrap();
+        let hash = ordinatio_core::sha256::sha256_hex(program.as_bytes());
+        let all = fs::read_to_string(repo.join("scriptorium.toml")).unwrap();
+        let action = format!("\n[[actions]]\nid = \"release\"\ndescription = \"Publishes a version\"\nrun = \"actions/release.sh sha256:{hash}\"\n");
+        fs::write(repo.join("scriptorium.toml"), all + &action).unwrap();
         let edit = |f: &str, pairs: &[(&str, String)]| {
             let mut t = fs::read_to_string(repo.join(f)).unwrap();
             for (a, b) in pairs {

@@ -1,4 +1,4 @@
-//! The environment of programs that `ord` starts for an agent.
+//! The environment of programs that `ord` starts for an agent or for an action.
 //!
 //! A person's environment holds passwords and tokens for everything they use. So a program
 //! gets a short list of harmless variables, and others only by name. This is no wall: it can
