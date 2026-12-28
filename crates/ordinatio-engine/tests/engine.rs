@@ -352,8 +352,9 @@ fn conflicted_copies_from_the_sync_service_are_taken_in() {
     let p = Pc::new("pc");
     p.write("work/n.md", "base\n");
     p.clean_sync();
-    p.write("work/n (Phone's conflicted copy 2026-12-24).md", &p.read("work/n.md").replace("base", "from the phone"));
-    let r = p.clean_sync();
+    p.write("work/n (Phone's conflicted copy 2026-12-24).md", &p.read("work/n.md").replace("base", "from the phone\u{200B}"));
+    let r = p.sync();
+    assert!(r.errors.is_empty() && r.warnings.iter().any(|w| w.1.code == "HiddenText"), "{r:?}");
     assert_eq!(r.conflicts, ["work/n.md"]);
     assert!(p.read("work/n.md").contains("base"), "the original stays in place");
     assert!(tree(&p.root().join("files")).keys().all(|f| !f.contains("conflicted copy")));

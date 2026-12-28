@@ -1,6 +1,9 @@
 //! Finds text that a model reads and a person does not see (FR-30).
 
 use ordinatio_parser::conditional::prose_comments;
+use ordinatio_parser::yaml::{Value, parse_mapping};
+use std::collections::BTreeSet;
+use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HiddenKind {
@@ -21,10 +24,16 @@ const SEARCHED: usize = 256 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hidden {
     pub kind: HiddenKind,
-    /// One-based.
+    /// One-based. Zero is the name of the file.
     pub line: usize,
     /// What it is, for a message.
     pub what: String,
+}
+
+impl fmt::Display for Hidden {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.line == 0 { write!(f, "{} in its name", self.what) } else { write!(f, "{} in line {}", self.what, self.line) }
+    }
 }
 
 fn is_rtl(c: char) -> bool {
@@ -198,8 +207,7 @@ fn outside_images(text: &str) -> Vec<usize> {
         (p.inner && s.len() < LONGEST_NAME && !s.trim().is_empty()).then(|| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" "))
     };
     let pairs = pairs(text);
-    let named: std::collections::BTreeSet<String> =
-        pairs.iter().filter(|p| text[p.close + 1..].strip_prefix(':').is_some_and(is_web)).filter_map(name).collect();
+    let named: BTreeSet<String> = pairs.iter().filter(|p| text[p.close + 1..].strip_prefix(':').is_some_and(is_web)).filter_map(name).collect();
     let after: std::collections::BTreeMap<usize, &Pair> = pairs.iter().map(|p| (p.open, p)).collect();
     let mut out = Vec::new();
     for p in pairs.iter().filter(|p| text[..p.open].ends_with('!')) {
@@ -237,9 +245,79 @@ pub fn find_hidden_early(text: &str) -> Vec<Hidden> {
     search(&text[..end], end < text.len())
 }
 
+/// Characters in the name of a file that nobody sees.
+pub fn find_hidden_in_name(path: &str) -> Option<Hidden> {
+    invisible(path).first().map(|x| Hidden { kind: HiddenKind::Invisible, line: 0, what: name_of(HiddenKind::Invisible, x.1) })
+}
+
+fn name_of(kind: HiddenKind, c: char) -> String {
+    match kind {
+        HiddenKind::Invisible => format!("invisible characters such as U+{:04X}", u32::from(c)),
+        HiddenKind::Comment => "a comment that a rendered page leaves out".into(),
+        HiddenKind::OutsideImage => "an image from another server".into(),
+        HiddenKind::Unsearched => format!("text after the first {} KB, which was not searched, starting", SEARCHED / 1024),
+    }
+}
+
+/// What the settings at the top say only once they are read, such as `title: "\u200B"`. Lists
+/// of documents show titles in their final form.
+fn escaped(text: &str) -> Vec<(usize, HiddenKind, char)> {
+    fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::Str(s) => out.push(s),
+            Value::Seq(v) => v.iter().for_each(|v| strings(v, out)),
+            Value::Map(m) => m.iter().for_each(|(k, v)| {
+                out.push(k);
+                strings(v, out);
+            }),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    // Where each line starts.
+    let mut lines = vec![0];
+    let (mut all, mut closed) = (text.split_inclusive('\n'), false);
+    if all.next().is_none_or(|l| l.trim_start_matches('\u{FEFF}').trim_end() != "---") {
+        return out;
+    }
+    lines[0] = text.find('\n').map_or(text.len(), |i| i + 1);
+    for l in all {
+        if l.trim_end() == "---" {
+            closed = true;
+            break;
+        }
+        lines.push(lines[lines.len() - 1] + l.len());
+    }
+    let end = lines[lines.len() - 1];
+    let Some(entries) = closed.then(|| parse_mapping(&text[lines[0]..end]).ok()).flatten() else { return out };
+    for e in entries {
+        let at = |i: usize| lines.get(i).copied().unwrap_or(end);
+        let raw = &text[at(e.lines.start)..at(e.lines.end)];
+        // Only an escape makes the two differ.
+        if !raw.contains('\\') {
+            continue;
+        }
+        let shown: BTreeSet<char> = invisible(raw).into_iter().map(|x| x.1).collect();
+        let comment = raw.contains("<!--");
+        let mut found = vec![&e.key[..]];
+        strings(&e.value, &mut found);
+        for s in found {
+            out.extend(invisible(s).into_iter().find(|x| !shown.contains(&x.1)).map(|x| (at(e.lines.start), HiddenKind::Invisible, x.1)));
+            if !comment && s.contains("<!--") {
+                out.push((at(e.lines.start), HiddenKind::Comment, ' '));
+            }
+            if !outside_images(s).is_empty() {
+                out.push((at(e.lines.start), HiddenKind::OutsideImage, ' '));
+            }
+        }
+    }
+    out
+}
+
 fn search(text: &str, too_long: bool) -> Vec<Hidden> {
     let mut all: Vec<(usize, HiddenKind, char)> = invisible(text).into_iter().map(|(at, c)| (at, HiddenKind::Invisible, c)).collect();
     all.extend(prose_comments(text).into_iter().map(|r| (r.start, HiddenKind::Comment, ' ')));
+    all.extend(escaped(text));
     all.extend(outside_images(text).into_iter().map(|at| (at, HiddenKind::OutsideImage, ' ')));
     let mut at = 0;
     for line in text.split_inclusive('\n') {
@@ -261,13 +339,7 @@ fn search(text: &str, too_long: bool) -> Vec<Hidden> {
         if out.iter().rev().take_while(|h| h.line == line).any(|h| h.kind == kind) {
             continue;
         }
-        let what = match kind {
-            HiddenKind::Invisible => format!("invisible characters such as U+{:04X}", u32::from(c)),
-            HiddenKind::Comment => "a comment that a rendered page leaves out".into(),
-            HiddenKind::OutsideImage => "an image from another server".into(),
-            HiddenKind::Unsearched => format!("text after the first {} KB, which was not searched, starting", SEARCHED / 1024),
-        };
-        out.push(Hidden { kind, line, what });
+        out.push(Hidden { kind, line, what: name_of(kind, c) });
     }
     out.sort_by_key(|h| (h.line, h.kind));
     out

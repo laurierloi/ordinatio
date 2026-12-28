@@ -66,5 +66,12 @@ for mode in none proxy; do
   rm -rf "$(sed -n 's/^The folder \(.*\)\/slice was kept.*/\1/p' "$t/out")"
   rm "$stored"/*.md && ord sync >/dev/null
 done
+# If the push fails, the work of the agent must still be easy to find.
+mkdir "$t/bin" "$t/tmp"
+printf '#!/bin/sh\n[ "$1" != push ] || exit 1\nexec "%s" "$@"\n' "$(command -v ord)" > "$t/bin/ord"
+chmod +x "$t/bin/ord"
+PATH="$t/bin:$PATH" TMPDIR="$t/tmp" "$here/run.sh" work agent:helper --image alpine:3.20 -- sh -c 'echo result > r.md' > "$t/out" 2>&1 || true
+kept=$(sed -n 's/^What is left is in \(.*\)\. As long as.*/\1/p' "$t/out")
+check "after a push that failed, it says where the work is" '[ "$(cat "$kept/r.md")" = result ] && ord push "$kept" | grep -q r.md'
 check "no container, network or volume is left" '[ -z "$(docker ps -aq -f name=ord-agent-)$(docker network ls -q -f name=ord-agent-)$(docker volume ls -q -f name=ord-agent-)" ]'
 exit $failed

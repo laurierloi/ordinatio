@@ -53,6 +53,9 @@ clean() {
     chmod -R u+w "$work" && rm -rf "$work"
   elif [ -z "$told" ]; then
     echo "The folder $work/slice was kept. To try again: ord push $work/slice" >&2
+  else
+    # Whether it is still mounted depends on how far `ord` got, which it said itself.
+    echo "What is left is in $work/slice. As long as it is mounted, this sends it: ord push $work/slice" >&2
   fi
 }
 trap clean EXIT

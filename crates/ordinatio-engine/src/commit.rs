@@ -3,8 +3,8 @@
 use crate::*;
 use ordinatio_parser::{ParseWarning, conditional, peek, peek_uri, set_fields};
 use ordinatio_policy::{
-    Action, Finding as SecretFinding, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, find_hidden, find_hidden_early, lint,
-    scan_secret_bytes,
+    Action, Finding as SecretFinding, Hidden, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, find_hidden, find_hidden_early,
+    find_hidden_in_name, lint, scan_secret_bytes,
 };
 
 #[derive(Default)]
@@ -87,6 +87,15 @@ pub struct Checked {
     pub warnings: Vec<ErrorPayload>,
 }
 
+impl Checked {
+    fn hidden(&mut self, r: CpResult<Option<ErrorPayload>>) {
+        match r {
+            Ok(w) => self.warnings.extend(w),
+            Err(e) => self.errors.push(*e.error),
+        }
+    }
+}
+
 impl<B: Backend> Engine<B> {
     /// Runs the checks of a save on one file without storing it. `tier` checks the file
     /// as if it had that tier, for example before a promotion.
@@ -107,12 +116,15 @@ impl<B: Backend> Engine<B> {
             out.errors.push(Denial::ReadOnlyPath.payload());
         }
         if let Some(asset) = self.described(&vp.path) {
-            out.errors.extend(self.check_description(domain, &vp.path, &asset, bytes).err().map(|e| *e.error));
+            match self.check_description(domain, &vp.path, &asset, bytes) {
+                Ok(trust) => out.hidden(self.hidden_text(&vp, trust, bytes)),
+                Err(e) => out.errors.push(*e.error),
+            }
             return out;
         }
         if !self.is_markdown(&vp.path) {
             out.errors.extend(self.check_asset(&vp.path, bytes).err().map(|e| *e.error));
-            out.errors.extend(self.hidden_text(&vp.path, SourceTrust::HumanAuthored, bytes).err().map(|e| *e.error));
+            out.hidden(self.hidden_text(&vp, SourceTrust::HumanAuthored, bytes));
             return out;
         }
         let existing = self.store.holder(ctx, domain, &vp.path).ok().flatten().map(|d| d.uri);
@@ -136,10 +148,7 @@ impl<B: Backend> Engine<B> {
                 out.errors.extend(d.conditional_errors.iter().map(|e| e.payload(&vp.path, lines)));
                 out.warnings.extend(h.warnings.iter().map(warning));
                 out.warnings.extend(self.source_ceiling(ctx, &d.frontmatter).ok().flatten().map(|x| x.1));
-                match self.hidden_text(&vp.path, d.frontmatter.source_trust, bytes) {
-                    Ok(w) => out.warnings.extend(w),
-                    Err(e) => out.errors.push(*e.error),
-                }
+                out.hidden(self.hidden_text(&vp, d.frontmatter.source_trust, bytes));
                 if let Some(t) = self.cfg.templates.get(&d.frontmatter.doc_type) {
                     let r = lint(d, tier.unwrap_or(d.frontmatter.tier), &ctx.roles, &t.spec_at(self.now()));
                     if r.blocks() {
@@ -408,7 +417,7 @@ impl<B: Backend> Engine<B> {
             }
         }
 
-        warnings.extend(self.hidden_text(&vp.path, rec.source_trust, &normalized)?);
+        warnings.extend(self.hidden_text(&vp, rec.source_trust, &normalized)?);
 
         if let (Some(p), Some(t)) = (&parsed, self.cfg.templates.get(&rec.doc_type)) {
             let r = lint(p, rec.tier, &ctx.roles, &t.spec_at(now));
@@ -515,7 +524,9 @@ impl<B: Backend> Engine<B> {
                         "Move the file back to `{}` and read it. Then run: ord promote {} --to canonical --path {} --attest-trust --version {}",
                         d.path, d.uri, new.path, d.current_version_id
                     ),
-                    None if self.is_markdown(&new.path) => "Read the text. If you answer for it, write `source_trust: human_authored` into it".into(),
+                    None if self.is_markdown(&new.path) || self.described(&new.path).is_some() => {
+                        "Read the text. If you answer for it, write `source_trust: human_authored` into it".into()
+                    }
                     None => format!("If you answer for it, store `{}.meta.yaml` with the line `source_trust: human_authored` first", new.path),
                 },
             ));
@@ -556,21 +567,41 @@ impl<B: Backend> Engine<B> {
         }))
     }
 
-    /// Text that a reader of the page would not see. Where others follow the text, invisible
-    /// characters are refused. Elsewhere, and for comments and outside images, a warning says so.
-    fn hidden_text(&self, path: &str, trust: SourceTrust, bytes: &[u8]) -> CpResult<Option<ErrorPayload>> {
-        let Ok(text) = std::str::from_utf8(bytes) else { return Ok(None) };
-        let followed = self.cfg.needs_attestation(path);
-        let markdown = self.is_markdown(path);
-        let list = |v: Vec<ordinatio_policy::Hidden>| {
+    /// Everything in a document that a reader of the page would not see. This is the one place
+    /// that decides where to look: in its name, in its text, and in what its settings say.
+    fn hidden_in(&self, path: &str, shown: &str, bytes: &[u8], doubtful: bool, find: fn(&str) -> Vec<Hidden>) -> Vec<Hidden> {
+        let mut found: Vec<Hidden> = find_hidden_in_name(shown).into_iter().collect();
+        if self.described(path).is_some() {
+            let whole = asset::wrap(bytes);
+            // The line that was put in front of it does not count.
+            let added = usize::from(!bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes).starts_with(b"---"));
+            found.extend(find(&String::from_utf8_lossy(&whole)).into_iter().map(|h| Hidden { line: h.line.saturating_sub(added).max(1), ..h }));
+        } else if self.is_markdown(path) {
+            found.extend(find(&String::from_utf8_lossy(bytes)));
+        } else if self.is_text_type(path) || std::str::from_utf8(bytes).is_ok() {
+            // No page is made of it, so everything else in it is seen.
+            found.extend(find(&String::from_utf8_lossy(bytes)).into_iter().filter(|h| matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched)));
+        }
+        // Comments are common in people's own notes and in templates.
+        found.retain(|h| doubtful || matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched));
+        found
+    }
+
+    /// Where others follow a text, invisible characters are refused. Elsewhere, and for comments
+    /// and outside images, a warning names them.
+    fn hidden_text(&self, vp: &ValidPath, trust: SourceTrust, bytes: &[u8]) -> CpResult<Option<ErrorPayload>> {
+        let path = &vp.path;
+        let followed = self.cfg.needs_attestation(path) || self.described(path).is_some_and(|p| self.cfg.needs_attestation(&p));
+        let doubtful = followed || self.cfg.is_proposal_path(path) || trust.rank() <= SourceTrust::Mixed.rank();
+        let list = |v: Vec<Hidden>| {
             let more = v.len().saturating_sub(5);
-            let mut s: Vec<String> = v.into_iter().take(5).map(|h| format!("{} in line {}", h.what, h.line)).collect();
+            let mut s: Vec<String> = v.iter().take(5).map(Hidden::to_string).collect();
             if more > 0 {
                 s.push(format!("{more} more"));
             }
             s.join(", ")
         };
-        let mut found = find_hidden(text);
+        let mut found = self.hidden_in(path, vp.display_path.as_deref().unwrap_or(path), bytes, doubtful, find_hidden);
         if followed && found.iter().any(|h| h.kind == HiddenKind::Invisible) {
             found.retain(|h| h.kind == HiddenKind::Invisible);
             return Err(unprocessable(
@@ -580,9 +611,6 @@ impl<B: Backend> Engine<B> {
                 "Remove these characters. `ord lint <path>` lists them",
             ));
         }
-        // Comments are common in people's own notes and in templates.
-        let doubtful = followed || self.cfg.is_proposal_path(path) || trust.rank() <= SourceTrust::Mixed.rank();
-        found.retain(|h| markdown && (h.kind == HiddenKind::Invisible || doubtful));
         Ok((!found.is_empty()).then(|| {
             ErrorPayload::new(
                 "HiddenText",
@@ -593,15 +621,13 @@ impl<B: Backend> Engine<B> {
         }))
     }
 
-    /// The same for a stored document, in a few words for a list.
-    pub(crate) fn hidden_note(&self, d: &Document) -> CpResult<Option<String>> {
-        if !self.is_markdown(&d.path) {
-            return Ok(None);
-        }
-        let b = self.blobs.get(&d.blob_sha256).and_then(|b| b.ok_or(StoreError::NotFound)).map_err(store_error)?;
-        let v = find_hidden_early(&String::from_utf8_lossy(&b));
+    /// The same for a stored document, in a few words for a list. The caller sees what is in
+    /// the text as it is rendered for them.
+    pub(crate) fn hidden_note(&self, ctx: &CallerContext, d: &Document) -> CpResult<Option<String>> {
+        let b = self.text_for(ctx, d, &d.blob_sha256)?.0;
+        let v = self.hidden_in(&d.path, d.display_path.as_deref().unwrap_or(&d.path), &b, true, find_hidden_early);
         let first = v.iter().min_by_key(|h| h.kind);
-        Ok(first.map(|h| format!("has {} in line {}{}", h.what, h.line, if v.len() > 1 { ", and more" } else { "" })))
+        Ok(first.map(|h| format!("has {h}{}", if v.len() > 1 { ", and more" } else { "" })))
     }
 
     /// People can look at only so many proposals, so an agent has to wait for decisions.
@@ -851,10 +877,13 @@ impl<B: Backend> Engine<B> {
         Ok(r)
     }
 
+    fn is_text_type(&self, path: &str) -> bool {
+        self.cfg.assets.allow_inline_text_types.iter().any(|x| path.ends_with(x.as_str()))
+    }
+
     fn check_asset(&self, path: &str, bytes: &[u8]) -> CpResult<()> {
         let a = &self.cfg.assets;
-        let text = a.allow_inline_text_types.iter().any(|x| path.ends_with(x.as_str()));
-        if !self.cfg.is_passthrough(path) && !text {
+        if !self.cfg.is_passthrough(path) && !self.is_text_type(path) {
             return Err(unprocessable(
                 "UnsupportedFile",
                 format!("`{path}` was not saved because of its file type."),

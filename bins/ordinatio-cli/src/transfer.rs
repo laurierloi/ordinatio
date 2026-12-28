@@ -108,6 +108,9 @@ pub fn run(raw: &[String], export: Export<'_>, import: Import<'_>) -> Out {
             for x in &r.present {
                 t.push_str(&format!("there      {x}\n"));
             }
+            for x in r.warnings.iter().flatten() {
+                t.push_str(&format!("look at    {}: {}\n", x.path, x.error.what));
+            }
             for x in &r.skipped {
                 t.push_str(&format!("refused    {}: {} {}\n", x.path, x.error.what, x.error.why));
             }

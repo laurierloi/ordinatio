@@ -394,6 +394,9 @@ fn answering_for_a_text_names_its_version() {
         )
     };
     assert_eq!(accept(None).unwrap_err().error.code, "VersionConflict");
+    // The server searches descriptions too, and says it in its answer.
+    let d = w.save(ME, "work/assets/a.png.meta.yaml", "title: a\u{200B}b\n");
+    assert!(d.to_json().to_string().contains("HiddenText"), "{d:?}");
     accept(Some(format!("{}.{}", text(&new, "version_id"), text(&old, "version_id")))).unwrap();
 }
 

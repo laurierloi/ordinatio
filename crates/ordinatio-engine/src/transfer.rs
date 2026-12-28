@@ -60,6 +60,8 @@ json_struct! {
         pub imported: Vec<String>,
         /// Files that an earlier import of the same bundle brought.
         pub present: Vec<String>,
+        /// What to look at in the imported files. Older servers leave it out.
+        pub warnings: Option<Vec<Skipped>>,
         pub skipped: Vec<Skipped>,
     }
 }
@@ -230,7 +232,14 @@ impl<B: Backend> Engine<B> {
         let id = m.id();
         let one_domain = m.documents.iter().filter_map(|e| e.path.split_once('/')).map(|p| p.0).collect::<BTreeSet<_>>().len() == 1;
         let place = |p: &str| format!("{folder}/{id}/{}", if one_domain { p.split_once('/').map_or(p, |x| x.1) } else { p });
-        let mut r = ImportReport { bundle_id: id.clone(), folder: format!("{domain}/{folder}/{id}"), imported: vec![], present: vec![], skipped: vec![] };
+        let mut r = ImportReport {
+            bundle_id: id.clone(),
+            folder: format!("{domain}/{folder}/{id}"),
+            imported: vec![],
+            present: vec![],
+            warnings: Some(vec![]),
+            skipped: vec![],
+        };
 
         // New addresses first, so that links between the documents go on working.
         let mut address: BTreeMap<String, Uri> = BTreeMap::new();
@@ -286,6 +295,7 @@ impl<B: Backend> Engine<B> {
                 continue;
             }
             let refuse = |e: ordinatio_parser::HealError| ControlPlaneError::unprocessable(e.payload(&path));
+            let mut noted = Vec::new();
             let done = (|| {
                 let mut opts = SaveOptions { minted: Some(uri.ulid()), ..Default::default() };
                 if self.is_markdown(&path) {
@@ -298,13 +308,17 @@ impl<B: Backend> Engine<B> {
                 if self.described(&at).is_some() {
                     let t = given.get(&at).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
                     let t = set_fields(&asset::wrap(moved(&t).as_bytes()), &settings(&path, uri, &e.uri)).map_err(refuse)?;
-                    self.save(ctx, domain, &at, &asset::unwrap(&t), None, SaveOptions::default())?;
+                    noted = self.save(ctx, domain, &at, &asset::unwrap(&t), None, SaveOptions::default())?.response.warnings;
                 }
                 opts.minted = Some(uri.ulid());
                 self.save(ctx, domain, &path, bytes, None, opts)
             })();
             match done {
-                Ok(_) => r.imported.push(shown),
+                Ok(s) => {
+                    noted.extend(s.response.warnings);
+                    r.warnings.get_or_insert_default().extend(noted.into_iter().map(|error| Skipped { path: shown.clone(), error }));
+                    r.imported.push(shown);
+                }
                 Err(e) if e.status == 500 => return Err(e),
                 Err(e) => r.skipped.push(Skipped { path: shown, error: *e.error }),
             }

@@ -172,6 +172,7 @@ impl<B: Backend> Engine<B> {
             aliased_from: (in_place && new_uri != d.uri).then_some(d.uri),
             uri: new_uri,
             version_id: s.response.version_id,
+            warnings: Some(s.response.warnings),
         })
     }
 

@@ -81,9 +81,9 @@ impl<B: Backend> Engine<B> {
         self.heal(wrapped, &at).map_err(|e| ControlPlaneError::unprocessable(e.payload(path)))
     }
 
-    /// Checks a description without saving it.
-    pub(crate) fn check_description(&self, domain: &str, path: &str, asset: &str, bytes: &[u8]) -> CpResult<()> {
-        self.heal_description(domain, path, asset, &wrap(bytes), None, self.now()).map(|_| ())
+    /// Checks a description without saving it, and says how far it trusts its file.
+    pub(crate) fn check_description(&self, domain: &str, path: &str, asset: &str, bytes: &[u8]) -> CpResult<SourceTrust> {
+        self.heal_description(domain, path, asset, &wrap(bytes), None, self.now()).map(|h| h.document.frontmatter.source_trust)
     }
 
     /// Works out what a description says, and what it changes about its file.

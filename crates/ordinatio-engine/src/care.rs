@@ -462,6 +462,11 @@ impl<B: Backend> Engine<B> {
         let today = now.to_string()[..10].to_owned();
         let updates = self.cfg.pack_updates_path.as_ref().map(|p| format!("{p}/"));
         let is_update = |d: &Document| updates.as_ref().is_some_and(|p| d.path.starts_with(p.as_str()));
+        // Where a text came from outside, what it hides matters as much as in a proposal.
+        let noted = |d: &Document, why: &str| match self.hidden_note(ctx, d) {
+            Ok(Some(h)) => format!("{why}, {h}"),
+            _ => why.to_owned(),
+        };
         let pick = |f: &dyn Fn(&Document) -> Option<DigestItem>| docs.iter().filter_map(f).collect::<Vec<_>>();
         let sections = vec![
             (
@@ -469,7 +474,7 @@ impl<B: Backend> Engine<B> {
                 pick(&|d| forks.contains(&d.uri.to_string()).then(|| item(d, "changed in two places".into(), format!("ord diff {}", name(d))))),
             ),
             ("Rules, skills and accepted documents that changed this week", self.followed_changes(ctx)?),
-            ("Proposals waiting for review", self.waiting(docs.iter().filter(|d| self.cfg.is_proposal_path(&d.path) && !is_update(d)).collect(), all)?),
+            ("Proposals waiting for review", self.waiting(ctx, docs.iter().filter(|d| self.cfg.is_proposal_path(&d.path) && !is_update(d)).collect(), all)?),
             (
                 "Untrusted text outside the inbox",
                 pick(&|d| {
@@ -477,7 +482,7 @@ impl<B: Backend> Engine<B> {
                         && d.tier != Tier::Session
                         && self.is_markdown(&d.path)
                         && !self.cfg.is_proposal_path(&d.path))
-                    .then(|| item(d, "came from outside".into(), format!("ord diff {}", name(d))))
+                    .then(|| item(d, noted(d, "came from outside"), format!("ord diff {}", name(d))))
                 }),
             ),
             (
@@ -486,7 +491,7 @@ impl<B: Backend> Engine<B> {
                     is_update(d).then(|| {
                         item(
                             d,
-                            "upstream changed a document that you customized".into(),
+                            noted(d, "upstream changed a document that you customized"),
                             format!("ord promote {} --into <uri> --version {}", d.uri, d.current_version_id),
                         )
                     })
@@ -512,7 +517,7 @@ impl<B: Backend> Engine<B> {
     }
 
     /// Proposals for the digest, by urgency and then by agent.
-    fn waiting(&self, docs: Vec<&Document>, all: bool) -> CpResult<Vec<DigestItem>> {
+    fn waiting(&self, ctx: &CallerContext, docs: Vec<&Document>, all: bool) -> CpResult<Vec<DigestItem>> {
         const EACH: usize = 5;
         let mut rows = Vec::new();
         for d in docs {
@@ -534,7 +539,7 @@ impl<B: Backend> Engine<B> {
             if let Some(p) = &steers {
                 why.push_str(&format!(", others would follow it as {p}"));
             }
-            if let Some(h) = self.hidden_note(d)? {
+            if let Some(h) = self.hidden_note(ctx, d)? {
                 why.push_str(&format!(", {h}"));
             }
             // Without a version, the command shows the text first and then names the version.

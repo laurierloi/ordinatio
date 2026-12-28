@@ -190,5 +190,5 @@ pub fn decide(a: &Args, g: &Global) -> Out {
         return crate::read_first(a, what, &format!("{}.{}", p.current_version_id, d.current_version_id), &new, Some(&old));
     }
     let r = s.e.accept_into(&s.ctx, what, target, a.get("version"), a.flag("attest-trust")).map_err(cp)?;
-    done(format!("Updated {target} from the proposal\n"), r.to_json())
+    crate::done_with(format!("Updated {target} from the proposal\n"), target, r.to_json())
 }

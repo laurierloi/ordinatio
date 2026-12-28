@@ -684,6 +684,13 @@ fn lint(raw: &[String], g: &Global) -> Out {
     lint_output(what, &r.errors, &r.warnings)
 }
 
+/// Like `done`, with the warnings that an answer carries.
+fn done_with(mut t: String, what: &str, j: Json) -> Out {
+    let w = j.get("warnings").and_then(|v| Vec::<ErrorPayload>::from_json(v).ok()).unwrap_or_default();
+    problem_text(&mut t, &[], &w.into_iter().map(|w| (what.to_owned(), w)).collect::<Vec<_>>());
+    done(t, j)
+}
+
 fn lint_output(what: &str, errors: &[ErrorPayload], warnings: &[ErrorPayload]) -> Out {
     let mut t = String::new();
     let label = |v: &[ErrorPayload]| v.iter().map(|e| (what.to_owned(), e.clone())).collect::<Vec<_>>();
@@ -838,7 +845,7 @@ fn restore(raw: &[String], g: &Global) -> Out {
 }
 
 fn restore_output(what: &str, r: &CommitResponse) -> Out {
-    done(format!("Restored {what}\n{}\n", r.uri), r.to_json())
+    done_with(format!("Restored {what}\n{}\n", r.uri), what, r.to_json())
 }
 
 fn resolve(raw: &[String], g: &Global) -> Out {
@@ -862,7 +869,7 @@ fn resolve(raw: &[String], g: &Global) -> Out {
                 _ => Resolution::Merged(fs::read(s.e.files_dir().join(&rel)).map_err(|e| io_problem("The file cannot be read.", e))?),
             };
             let r = s.e.resolve(&s.ctx, &rel, h).map_err(cp)?;
-            done(format!("Resolved {rel}\n"), r.to_json())
+            done_with(format!("Resolved {rel}\n"), &rel, r.to_json())
         }
     }
 }
@@ -937,7 +944,7 @@ fn promote_output(r: &PromoteResponse) -> Out {
     if let Some(o) = &r.aliased_from {
         t.push_str(&format!("The old address {o} still works\n"));
     }
-    done(t, r.to_json())
+    done_with(t, &r.uri.to_string(), r.to_json())
 }
 
 fn pin(raw: &[String], g: &Global) -> Out {

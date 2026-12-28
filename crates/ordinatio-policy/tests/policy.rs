@@ -458,6 +458,12 @@ fn searching_long_texts_stays_quick() {
     parts.extend(special);
     let mut texts: Vec<String> = parts.iter().map(|p| p.repeat(200_000 / p.len())).collect();
     texts.push("[".repeat(100_000) + &"]".repeat(100_000));
+    // Settings with many keys or values, in which characters are spelled as codes.
+    let many = |f: fn(usize) -> String, by: &str| (0..60_000).map(f).collect::<Vec<_>>().join(by);
+    texts.push(format!("---\n{}\n---\n", many(|i| format!("k{i}: \"\\u200B\\\\\""), "\n")));
+    texts.push(format!("---\ntags: [{}]\n---\n", many(|i| format!("\"\\u200B{i}\""), ",")));
+    texts.push(format!("---\nm: {{{}}}\n---\n", many(|i| format!("\"\\u200B{i}\": 1"), ",")));
+    assert!(texts.iter().rev().take(3).all(|t| find_hidden(t).iter().any(|h| h.kind == HiddenKind::Invisible)));
     for text in texts {
         let start = std::time::Instant::now();
         find_hidden(&text);

@@ -750,7 +750,7 @@ fn promote(raw: &[String], l: &Link) -> Out {
                 ]),
             )
             .map_err(cp)?;
-        return done(format!("Updated {into} from the proposal\n"), j);
+        return crate::done_with(format!("Updated {into} from the proposal\n"), into, j);
     }
     let (d, _) = fetch(l, what, None)?;
     let r = block_on(c.promote(&nobody(&l.chain()), crate::promote_request(&a, &d)?)).map_err(cp)?;
