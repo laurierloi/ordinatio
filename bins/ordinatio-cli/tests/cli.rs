@@ -423,6 +423,30 @@ fn two_machines_share_a_folder() {
     assert_eq!(journals, 2, "each machine writes its own journal");
 }
 
+/// A new starter document in the configuration must not keep an agent's machine from joining.
+#[test]
+fn an_agent_joins_without_adding_starter_documents() {
+    let l = Lab::new();
+    let next = l.dir.join("next");
+    copy(Path::new(&config()), &next);
+    let seed = next.join("seed/work/rules/late.md");
+    fs::create_dir_all(seed.parent().unwrap()).unwrap();
+    fs::write(&seed, "---\ntype: rule\ntier: canonical\n---\n# Late\n\nAdded after the start.\n").unwrap();
+    let join = |who: &str, data: &str| {
+        let o = l
+            .cmd(&["init", "sync", "--config", &next.display().to_string(), "--as", who, "--machine", data])
+            .env("ORDINATIO_DATA", l.dir.join(data))
+            .output()
+            .unwrap();
+        (o.status.code().unwrap(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let late = l.dir.join("sync/files/work/rules/late.md");
+    let (c, t) = join("agent:helper", "data2");
+    assert!(c == 0 && t.contains("ord apply") && !late.exists(), "{t}");
+    let (c, t) = join("user:me", "data3");
+    assert!(c == 0 && t.contains("Added 1 starter") && late.exists(), "{t}");
+}
+
 #[test]
 fn lint_and_render() {
     let l = Lab::new();
