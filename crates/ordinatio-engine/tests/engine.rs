@@ -352,8 +352,9 @@ fn conflicted_copies_from_the_sync_service_are_taken_in() {
     let p = Pc::new("pc");
     p.write("work/n.md", "base\n");
     p.clean_sync();
-    p.write("work/n (Phone's conflicted copy 2026-12-24).md", &p.read("work/n.md").replace("base", "from the phone"));
-    let r = p.clean_sync();
+    p.write("work/n (Phone's conflicted copy 2026-12-24).md", &p.read("work/n.md").replace("base", "from the phone\u{200B}"));
+    let r = p.sync();
+    assert!(r.errors.is_empty() && r.warnings.iter().any(|w| w.1.code == "HiddenText"), "{r:?}");
     assert_eq!(r.conflicts, ["work/n.md"]);
     assert!(p.read("work/n.md").contains("base"), "the original stays in place");
     assert!(tree(&p.root().join("files")).keys().all(|f| !f.contains("conflicted copy")));
@@ -878,7 +879,7 @@ fn history_brings_texts_back() {
     let first = p.doc(RULE);
     let quads = || p.e.store.query_quads(&me, &QuadFilter { object_value: Some(target.to_string()), ..Default::default() }, p.e.now()).unwrap().len();
     assert_eq!(quads(), 1);
-    assert!(!format!("{:?}", p.e.digest(&me).unwrap()).contains("naming"), "a new rule is no change");
+    assert!(!format!("{:?}", p.e.digest(&me, false).unwrap()).contains("naming"), "a new rule is no change");
     p.tick(60_000);
     p.write(RULE, &p.read(RULE).replace("walrus", "zebra"));
     p.clean_sync();
@@ -886,7 +887,7 @@ fn history_brings_texts_back() {
     let changes: Vec<&str> = h.versions.iter().map(|v| v.change.as_str()).collect();
     assert_eq!((changes, h.versions[0].current), (vec!["text changed", "created"], true));
     assert_eq!((h.versions[1].version_id.as_str(), &h.uri, h.path.as_str()), (first.current_version_id.as_str(), &first.uri, RULE));
-    let digest = |c: &CallerContext| format!("{:?}", p.e.digest(c).unwrap());
+    let digest = |c: &CallerContext| format!("{:?}", p.e.digest(c, false).unwrap());
     assert!(digest(&me).contains("changed by user:me") && digest(&me).contains("ord log"));
 
     // An older text comes back as a new version. Access that was decided since stays.

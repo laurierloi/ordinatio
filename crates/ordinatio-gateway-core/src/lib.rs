@@ -7,7 +7,7 @@ use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_core::nfc::nfc_lower;
 use ordinatio_core::sha256::sha256_hex;
 use ordinatio_core::*;
-use ordinatio_parser::ignore::{Ignore, conflict_name};
+use ordinatio_parser::ignore::{Ignore, conflict_name, is_settings_path};
 use ordinatio_parser::peek_uri;
 use ordinatio_protocol::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,6 +79,8 @@ pub struct Report {
     pub deleted: Vec<String>,
     /// Files with local edits that were not overwritten.
     pub kept: Vec<String>,
+    /// Files that stay in the folder, since their names start with a dot.
+    pub local: Vec<String>,
     pub conflicts: Vec<String>,
     pub errors: Vec<(String, ErrorPayload)>,
     pub warnings: Vec<(String, ErrorPayload)>,
@@ -287,6 +289,11 @@ impl<C: ControlPlane, W: Workspace> GatewayCore<'_, C, W> {
             if is_generated_root(path) || self.ignore.matches(path) {
                 continue;
             }
+            // Settings are local: a folder neither gets them from the Scriptorium nor adds any.
+            if is_settings_path(path) {
+                r.local.push(path.clone());
+                continue;
+            }
             let Some(&i) = known.get(path) else {
                 fresh.push(path);
                 continue;
@@ -310,6 +317,27 @@ impl<C: ControlPlane, W: Workspace> GatewayCore<'_, C, W> {
                 moved.insert(i);
             }
             self.send(path, from, &mut r).await?;
+        }
+        // Whatever was moved under such a name is not deleted. It comes back where it was.
+        for path in &r.local {
+            let uri = peek_uri(&self.workspace.read(path)?);
+            for &i in &missing {
+                let f = &self.state.files[i];
+                if !moved.contains(&i) && (uri.as_ref() == Some(&f.uri) || (uri.is_none() && disk[path] == f.sha256)) {
+                    moved.insert(i);
+                    r.warnings.push((
+                        f.path.clone(),
+                        ErrorPayload::new(
+                            "NotDeleted",
+                            format!("`{}` was not deleted, and is here again.", f.path),
+                            format!("`{path}` is the same document, so it may only have been moved. Such names are not stored."),
+                            "To delete the document, delete that file as well",
+                        ),
+                    ));
+                    self.state.files[i].path.clear();
+                    break;
+                }
+            }
         }
         let gone: Vec<usize> = missing.into_iter().filter(|i| !moved.contains(i)).collect();
         let suspicious = gone.len() > 10 && gone.len() * 2 > known.len();

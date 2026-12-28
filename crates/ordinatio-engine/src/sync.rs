@@ -594,9 +594,12 @@ impl Engine {
             let parent = versions.iter().find(|v| v.version_id == d.current_version_id).and_then(|v| v.parent_version_id.clone());
             let base = parent.unwrap_or_else(|| d.current_version_id.clone());
             let opts = SaveOptions { recovered: true, target: Some(d.uri.clone()), ..Default::default() };
-            if let Err(e) = self.save(ctx, &d.domain, d.display_path.as_deref().unwrap_or(&d.path), &bytes, Some(&base), opts) {
-                r.errors.push((rel.to_owned(), *e.error));
-                return Ok(());
+            match self.save(ctx, &d.domain, d.display_path.as_deref().unwrap_or(&d.path), &bytes, Some(&base), opts) {
+                Ok(s) => r.warnings.extend(s.response.warnings.into_iter().map(|w| (rel.to_owned(), w))),
+                Err(e) => {
+                    r.errors.push((rel.to_owned(), *e.error));
+                    return Ok(());
+                }
             }
         }
         // Its text is stored now, so the extra file can go.

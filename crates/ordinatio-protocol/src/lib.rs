@@ -131,6 +131,8 @@ json_struct! {
         pub version_id: String,
         /// The previous address, when it changed and now redirects.
         pub aliased_from: Option<Uri>,
+        /// Older servers leave it out.
+        pub warnings: Option<Vec<ErrorPayload>>,
     }
 }
 json_struct! {

@@ -45,9 +45,10 @@ untouched and reported. Headings are recognized in the `#` style only.
 
 10. **An agent's own right to dream** must also belong to the person it works for, since
     delegation only narrows.
-11. **Folders under `attest_globs`** (`rules/`, `skills/`) steer others. Saving there always
-    needs `doc:promote_canonical`, whatever tier the file claims. Text that is not
-    `human_authored` needs a person who says that they answer for it.
+11. **Paths under `attest_globs`** (`rules/`, `skills/`, and files such as `**/CLAUDE.md`) steer
+    others. Saving there always needs `doc:promote_canonical`, whatever tier the file claims. Text
+    that is not `human_authored` needs a person who says that they answer for it. All path
+    patterns ignore upper and lower case.
 12. **A derived copy is shared**, so making one needs the right to share the source, unless
     it is shared already. The copy keeps the source's `upstream_acl`.
 13. **Deleted documents keep their read rule.** Events and markers about them go only to
@@ -126,6 +127,60 @@ untouched and reported. Headings are recognized in the `#` style only.
 - A validator gets a cleared environment, an empty folder and limited time. **It is not a
   sandbox**: it can use the network and read files as the user who runs it.
 - Validators run with `ord validate`, not on every save. In a team, run it in CI.
+
+## Work of agents
+
+**What Ordinatio enforces**, on the server for everyone, and locally for whoever goes through `ord`:
+
+- **Accepting shows the text first.** `ord promote … --attest-trust` without `--version` only shows it, and prints the command
+  that accepts exactly this version. With `--into`, it also names the version of the document that is replaced. If one of them
+  changes, the person has to look again.
+- **Only Markdown can be accepted into another document** (`--into`).
+- **Names that start with a dot are settings.** `.claude/settings.json` can start programs, and so can many others, so
+  there is no list of them. A mounted folder never holds such a file from the Scriptorium, whoever stored it, and one that a program
+  makes there stays local: `ord push` names it, and a folder that would be removed is kept, as it is for any other file that was not stored. Only what someone writes into a generated file, such as `_index.md`, is replaced. A document that seems to have been moved to such a name is not deleted. Elsewhere, only a person can store one. Other names that programs follow by themselves, such as
+  `CLAUDE.md`, belong in `attest_globs`.
+- **`read_only` and `writable`** in `identities/` limit what a principal changes. They belong to the principal and not to
+  the slice, since an agent could mount another slice. What `read_only` says of a file also holds for its description. With `writable`, the description needs a pattern too. Proposals stay possible.
+- **Trust follows the source.** What an agent derives from a document is trusted no more than that
+  document. This relies on `derived_from`: an agent that hides its source is not caught.
+- **Hidden text is shown, not judged.** Invisible characters are refused under `attest_globs`, and give a warning elsewhere.
+  Joined emoji, flags, and the marks that Persian, Hebrew or Indian scripts need are let through, one at a time and only where
+  they have an effect. Soft hyphens and rare variants of Chinese characters count as invisible too. Whether a visible sentence is
+  meant to mislead an agent is for the reader to say.
+  - *Searched:* names of files and folders, Markdown, its settings and those in a `.meta.yaml`, also where they spell a character
+    as `"\u200B"`, and other files that are text. A file of one of the `allow_inline_text_types` is always taken for text.
+  - *Where it shows:* whenever a document is saved, by `ord push`, `ord sync`, an import, a promotion or a restore, and in
+    `ord lint`. The digest names it for proposals, updates from packs, and untrusted Markdown outside the inbox. It searches the first 256 KB of each, so that
+    nobody has to wait for it, and marks a longer one.
+  - *Comments and outside images* give a warning in Markdown and in settings, if the text is a proposal, not trusted, or under
+    `attest_globs`. This knows the usual ways to write them, and a renderer may know others.
+  - *Not searched:* pictures and other files that are not UTF-8 text; characters that a body or a data file writes as a code, such
+    as `&#8203;`, since the code itself can be seen; other ways to hide text on a page, such as HTML styles; and what is no
+    document, such as the reason of a rejection or the model that a run reports. What `ord` installs directly from a pack that you trust is refused under `attest_globs` like
+    any other text, but gives no warning elsewhere. A text that was stored before this check shows up in `ord lint` and the digest.
+- **`policy.max_waiting_proposals`** (20) limits how many proposals of one agent wait at a time. `ord digest` shows
+  at most five proposals of each agent.
+
+**What the environment has to enforce:**
+
+| Limit | Where |
+| --- | --- |
+| Files outside the slice, and hosts on the internet | A container, such as [deploy/agent](../deploy/agent/run.sh), or the sandbox of the agent's program |
+| That an agent cannot act as you | The same, or a team server and a token. On your own computer, a program under your account can run `ord promote --as user:…`. |
+| Which tools and connectors an agent has | The program that runs it, and the settings of a scheduled task |
+| What a model may cost | The account of the model's provider |
+| Who merges code | Branch protection on GitHub |
+
+- **`ord` starts programs with a clean environment:** an agent gets a few harmless
+  variables such as `PATH`, and what `--env <NAME>` names. This keeps secrets out of
+  its variables. It is not a sandbox: the program can still read your files.
+- **`ord dream` starts Claude Code without your own settings and connectors**, and without any from the folder. It
+  passes on only its sign-in variables.
+- **`deploy/agent/run.sh` is the wall.** The container holds one mounted slice. It has no `ord`, no sign-in and
+  no network. The hosts that you allow, by name, are reached through a proxy at the other end of a socket file,
+  because every Docker network would also lead to your own computer. Pushing happens outside,
+  with the rights of the agent.
 
 ## Local mode
 

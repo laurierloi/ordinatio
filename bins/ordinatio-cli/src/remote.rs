@@ -439,7 +439,7 @@ fn as_mounted(mut l: Link, m: &MountState) -> Result<Link, Fail> {
 }
 
 fn mount(raw: &[String], l: Link, g: &Global) -> Out {
-    let a = Args::parse(raw, &["driver"], &["watch", "ephemeral"])?;
+    let a = Args::parse(raw, &["driver", "env"], &["watch", "ephemeral"])?;
     a.at_most(2)?;
     let slice = a.need(0, "slice")?.to_owned();
     let dir = PathBuf::from(a.need(1, "dir")?);
@@ -460,8 +460,10 @@ fn mount(raw: &[String], l: Link, g: &Global) -> Out {
     let r = with_gateway(&l, &root, state, |g| block_on(g.hydrate()))?;
     let out = gateway_output(&r);
     if a.flag("ephemeral") {
+        // A token of the agent's own is all that a job in the cloud has to work with.
+        let own: &[&str] = if l.fixed.is_some() && l.r.principal == chain[0] { &["ORD_SERVER", "ORD_TOKEN"] } else { &[] };
         let push = |m| with_gateway(&l, &root, m, |g| block_on(g.push(false)));
-        return crate::ephemeral(&push, &chain[0], &root, &file, &a.rest, out, g.json);
+        return crate::ephemeral(&push, &chain[0], &root, &file, &a, own, out, g.json);
     }
     if !a.flag("watch") {
         let t = if r.written.len() > 20 { format!("{} files written\n", r.written.len()) } else { out.text };
@@ -594,11 +596,16 @@ fn token(raw: &[String], l: &Link) -> Out {
 }
 
 fn push(raw: &[String], l: Link) -> Out {
-    let a = Args::parse(raw, &[], &["confirm-deletes"])?;
+    let a = Args::parse(raw, &[], &["confirm-deletes", "remove"])?;
     a.at_most(1)?;
     let (root, _, m) = mounted(&l, a.need(0, "dir")?)?;
     let l = as_mounted(l, &m)?;
-    Ok(gateway_output(&with_gateway(&l, &root, m, |g| block_on(g.push(a.flag("confirm-deletes"))))?))
+    let r = with_gateway(&l, &root, m, |g| block_on(g.push(a.flag("confirm-deletes"))))?;
+    let mut out = gateway_output(&r);
+    if a.flag("remove") {
+        crate::remove_folder(&root, &StateFile::new(&l.data, &root), &r, &mut out)?;
+    }
+    Ok(out)
 }
 
 fn diff(raw: &[String], l: Link) -> Out {
@@ -717,7 +724,7 @@ fn lint(raw: &[String], l: &Link) -> Out {
 }
 
 fn promote(raw: &[String], l: &Link) -> Out {
-    let a = Args::parse(raw, &["to", "type", "domain", "path", "reject", "into"], &["derived", "attest-trust"])?;
+    let a = Args::parse(raw, crate::PROMOTE, &["derived", "attest-trust"])?;
     a.at_most(1)?;
     let what = a.need(0, "uri")?;
     let c = l.client()?;
@@ -725,11 +732,25 @@ fn promote(raw: &[String], l: &Link) -> Out {
         let j = c.post("/v1/documents/reject", &obj(vec![("what", s(what)), ("reason", s(why))])).map_err(cp)?;
         return done(format!("Rejected {what}\n"), j);
     }
+    if a.flag("attest-trust") && a.get("version").is_none() {
+        let (d, new) = fetch(l, what, None)?;
+        let old = a.get("into").map(|w| fetch(l, w, None)).transpose()?;
+        let version = old.iter().fold(d.current_version_id.clone(), |v, o| format!("{v}.{}", o.0.current_version_id));
+        return crate::read_first(&a, what, &version, &new, old.as_ref().map(|o| &o.1[..]));
+    }
     if let Some(into) = a.get("into") {
         let j = c
-            .post("/v1/documents/accept", &obj(vec![("what", s(what)), ("into", s(into)), ("attest_trust", Json::Bool(a.flag("attest-trust")))]))
+            .post(
+                "/v1/documents/accept",
+                &obj(vec![
+                    ("what", s(what)),
+                    ("into", s(into)),
+                    ("version", a.get("version").map(str::to_owned).to_json()),
+                    ("attest_trust", Json::Bool(a.flag("attest-trust"))),
+                ]),
+            )
             .map_err(cp)?;
-        return done(format!("Updated {into} from the proposal\n"), j);
+        return crate::done_with(format!("Updated {into} from the proposal\n"), into, j);
     }
     let (d, _) = fetch(l, what, None)?;
     let r = block_on(c.promote(&nobody(&l.chain()), crate::promote_request(&a, &d)?)).map_err(cp)?;
@@ -813,9 +834,10 @@ fn shares(raw: &[String], l: &Link) -> Out {
 }
 
 fn digest(raw: &[String], l: &Link) -> Out {
-    let a = Args::parse(raw, &["format"], &[])?;
+    let a = Args::parse(raw, &["format"], &["all"])?;
     a.at_most(0)?;
-    let d: Digest = as_report(&l.client()?.get("/v1/digest", &[]).map_err(cp)?)?;
+    let q: &[_] = if a.flag("all") { &[("all", "true")] } else { &[] };
+    let d: Digest = as_report(&l.client()?.get("/v1/digest", q).map_err(cp)?)?;
     crate::packs::digest_output(&d, a.get("format"))
 }
 
@@ -896,7 +918,7 @@ fn transfer(raw: &[String], l: &Link) -> Out {
 
 /// Scheduled agents: claim a run, work in its slice, report the result.
 fn agent_run(raw: &[String], l: &Link) -> Out {
-    let a = Args::parse(raw, &["window", "dir", "status", "model", "tokens-in", "tokens-out", "cost", "limit"], &[])?;
+    let a = Args::parse(raw, &["window", "dir", "status", "model", "tokens-in", "tokens-out", "cost", "limit", "env"], &[])?;
     a.at_most(2)?;
     let c = l.client()?;
     let num = |k: &str| a.get(k).map_or(Ok(0i64), |v| v.parse().map_err(|_| usage(format!("--{k} needs a number."), "ord run finish --tokens-in 1200")));
@@ -947,7 +969,9 @@ fn agent_run(raw: &[String], l: &Link) -> Out {
             let work = || -> Result<(bool, ordinatio_gateway_core::Report), Fail> {
                 let state = MountState { dreaming: j.get("dreaming") == Some(&Json::Bool(true)), ..MountState::new(text(&j, "slice"), &[text(&j, "agent")]) };
                 with_gateway(&own, &dir, state, |g| block_on(g.hydrate()))?;
-                let st = Command::new(prog)
+                let mut c = Command::new(prog);
+                crate::clean::clean(&mut c, &a.all("env"));
+                let st = c
                     .args(args)
                     .current_dir(&dir)
                     .env("ORD_SERVER", &l.r.url)
@@ -966,8 +990,8 @@ fn agent_run(raw: &[String], l: &Link) -> Out {
             let (ok, r) = r?;
             let mut o = gateway_output(&r);
             if good && a.get("dir").is_none() {
-                StateFile::new(&own.data, &dir.canonicalize().unwrap_or_else(|_| dir.clone())).remove();
-                let _ = fs::remove_dir_all(&dir);
+                let root = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+                crate::remove_folder(&root, &StateFile::new(&own.data, &root), &r, &mut o)?;
             } else if !good {
                 o.text.push_str(&format!("The run failed{}. Its folder is {}\n", if ok { "" } else { " in its command" }, dir.display()));
                 o.code = 1;

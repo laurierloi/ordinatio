@@ -138,10 +138,10 @@ pub fn migrate_docs(raw: &[String], g: &Global) -> Out {
 }
 
 pub fn digest(raw: &[String], g: &Global) -> Out {
-    let a = Args::parse(raw, &["format"], &[])?;
+    let a = Args::parse(raw, &["format"], &["all"])?;
     a.at_most(0)?;
     let s = g.open()?;
-    digest_output(&s.e.digest(&s.ctx).map_err(cp)?, a.get("format"))
+    digest_output(&s.e.digest(&s.ctx, a.flag("all")).map_err(cp)?, a.get("format"))
 }
 
 pub fn digest_output(d: &Digest, format: Option<&str>) -> Out {
@@ -181,6 +181,14 @@ pub fn decide(a: &Args, g: &Global) -> Out {
         return done(format!("Rejected {what}\n"), obj(vec![("rejected", Json::Str(what.into()))]));
     }
     let target = a.get("into").unwrap_or_default();
-    let r = s.e.accept_into(&s.ctx, what, target, a.flag("attest-trust")).map_err(cp)?;
-    done(format!("Updated {target} from the proposal\n"), r.to_json())
+    if a.flag("attest-trust") && a.get("version").is_none() {
+        let read = |w: &str| {
+            let d = s.e.find(&s.ctx, w).map_err(cp)?;
+            Ok::<_, crate::Fail>((s.e.text_for(&s.ctx, &d, &d.blob_sha256).map_err(cp)?.0, d))
+        };
+        let ((new, p), (old, d)) = (read(what)?, read(target)?);
+        return crate::read_first(a, what, &format!("{}.{}", p.current_version_id, d.current_version_id), &new, Some(&old));
+    }
+    let r = s.e.accept_into(&s.ctx, what, target, a.get("version"), a.flag("attest-trust")).map_err(cp)?;
+    crate::done_with(format!("Updated {target} from the proposal\n"), target, r.to_json())
 }

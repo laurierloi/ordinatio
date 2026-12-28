@@ -31,6 +31,8 @@ pub(crate) struct Described {
     pub text: Vec<u8>,
     /// The described file with its new settings, if they differ.
     pub asset: Option<(Document, UpsertRecord)>,
+    /// Why the file is trusted less than its description says.
+    pub lowered: Option<ErrorPayload>,
 }
 
 impl<B: Backend> Engine<B> {
@@ -79,9 +81,9 @@ impl<B: Backend> Engine<B> {
         self.heal(wrapped, &at).map_err(|e| ControlPlaneError::unprocessable(e.payload(path)))
     }
 
-    /// Checks a description without saving it.
-    pub(crate) fn check_description(&self, domain: &str, path: &str, asset: &str, bytes: &[u8]) -> CpResult<()> {
-        self.heal_description(domain, path, asset, &wrap(bytes), None, self.now()).map(|_| ())
+    /// Checks a description without saving it, and says how far it trusts its file.
+    pub(crate) fn check_description(&self, domain: &str, path: &str, asset: &str, bytes: &[u8]) -> CpResult<SourceTrust> {
+        self.heal_description(domain, path, asset, &wrap(bytes), None, self.now()).map(|h| h.document.frontmatter.source_trust)
     }
 
     /// Works out what a description says, and what it changes about its file.
@@ -189,7 +191,14 @@ impl<B: Backend> Engine<B> {
             }
         }
         text = set_fields(&text, &set).map_err(|e| ControlPlaneError::unprocessable(e.payload(path)))?;
-        let h = self.heal_description(domain, path, asset, &text, Some(&cur.uri), ts)?;
+        let mut h = self.heal_description(domain, path, asset, &text, Some(&cur.uri), ts)?;
+        let mut lowered = None;
+        if let Some((trust, why)) = self.source_ceiling(ctx, &h.document.frontmatter)? {
+            h.document.frontmatter.source_trust = trust;
+            h.normalized_bytes =
+                set_fields(&h.normalized_bytes, &[("source_trust", Some(trust.to_string()))]).map_err(|e| ControlPlaneError::unprocessable(e.payload(path)))?;
+            lowered = Some(why);
+        }
         let f = &h.document.frontmatter;
         apply(&mut cur, f);
         if ttl_changed {
@@ -230,7 +239,7 @@ impl<B: Backend> Engine<B> {
         };
         let rec = UpsertRecord { version_id: self.base_record(ctx, rec.uri.clone(), at).version_id, ..rec };
         let asset = file.filter(|d| self.settings_differ(d, &cur) || grants != cur.grants).map(|d| (d, cur));
-        Ok(Described { rec, text: unwrap(&text), asset })
+        Ok(Described { rec, text: unwrap(&text), asset, lowered })
     }
 
     fn settings_differ(&self, d: &Document, r: &UpsertRecord) -> bool {

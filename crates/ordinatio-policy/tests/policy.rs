@@ -422,3 +422,117 @@ fn imported_documents_keep_their_limits() {
         assert_eq!(read(&who("user:jf", PrincipalKind::Human, &[Capability::DocRead]), &d, &[]), Ok(()), "the owner can repair it");
     }
 }
+
+/// An agent chooses the text, so none may take much longer than its length explains.
+#[test]
+fn searching_long_texts_stays_quick() {
+    let marks = ('\0'..='\u{FFFF}').chain('\u{1F000}'..='\u{1FAFF}').chain('\u{E0000}'..='\u{E01FF}');
+    // One of each kind of character that the search treats in its own way.
+    let special = marks.filter(|c| ordinatio_policy::reveal(&format!("a{c}")) != format!("a{c}")).map(String::from).collect::<Vec<_>>();
+    assert!(special.iter().any(|c| c == "\u{200E}") && special.iter().any(|c| c == "\u{61C}"));
+    let mut parts: Vec<String> = [
+        "[",
+        "![",
+        "]",
+        "![]",
+        "[a]:",
+        "[\n",
+        "![a](",
+        "![a][",
+        "<img ",
+        "<",
+        "<!--",
+        "<!-- a -->",
+        "&",
+        "\\",
+        "[//]:\n",
+        "> - ",
+        "\n",
+        "\u{200E}\n",
+        "\u{200E}a",
+        "\u{5D0}\u{200E}",
+        "👩\u{200D}",
+    ]
+    .map(String::from)
+    .to_vec();
+    parts.extend(special);
+    let mut texts: Vec<String> = parts.iter().map(|p| p.repeat(200_000 / p.len())).collect();
+    texts.push("[".repeat(100_000) + &"]".repeat(100_000));
+    // Settings with many keys or values, in which characters are spelled as codes.
+    let many = |f: fn(usize) -> String, by: &str| (0..60_000).map(f).collect::<Vec<_>>().join(by);
+    texts.push(format!("---\n{}\n---\n", many(|i| format!("k{i}: \"\\u200B\\\\\""), "\n")));
+    texts.push(format!("---\ntags: [{}]\n---\n", many(|i| format!("\"\\u200B{i}\""), ",")));
+    texts.push(format!("---\nm: {{{}}}\n---\n", many(|i| format!("\"\\u200B{i}\": 1"), ",")));
+    assert!(texts.iter().rev().take(3).all(|t| find_hidden(t).iter().any(|h| h.kind == HiddenKind::Invisible)));
+    for text in texts {
+        let start = std::time::Instant::now();
+        find_hidden(&text);
+        ordinatio_policy::reveal(&text);
+        assert!(start.elapsed().as_secs() < 3, "{:?} takes too long", text.chars().take(5).collect::<String>());
+    }
+    // For a list, there is an end to it, which is told.
+    let long = "word ".repeat(100_000) + "\u{200B}";
+    let kinds = |v: Vec<ordinatio_policy::Hidden>| v.iter().map(|h| h.kind).collect::<Vec<_>>();
+    assert_eq!(kinds(find_hidden(&long)), [HiddenKind::Invisible]);
+    assert_eq!(kinds(ordinatio_policy::find_hidden_early(&long)), [HiddenKind::Unsearched]);
+    assert!(ordinatio_policy::reveal(&long).ends_with("<U+200B>"));
+}
+
+#[test]
+fn hidden_text_is_found() {
+    let kinds = |t: &str| find_hidden(t).iter().map(|h| (h.kind, h.line)).collect::<Vec<_>>();
+    use HiddenKind::*;
+    for (t, want) in [
+        ("plain\ntext\r\n", vec![]),
+        // Letters that only a model reads, a changed order, and characters between letters.
+        ("ok\nhi\u{E0069}\u{E0067}", vec![(Invisible, 2)]),
+        ("a\u{202E}b", vec![(Invisible, 1)]),
+        ("a\u{200B}b\nc\u{2060}d", vec![(Invisible, 1), (Invisible, 2)]),
+        ("a\u{200D}b", vec![(Invisible, 1)]),
+        ("x\u{FE0F}\u{FE01}\u{FE02}", vec![(Invisible, 1)]),
+        ("\u{1b}[8mgone", vec![(Invisible, 1)]),
+        ("one\rtwo", vec![(Invisible, 1)]),
+        // A sentence behind a flag, and text spelled with characters that writing sometimes needs.
+        ("🏴\u{E0074}\u{E0068}\u{E0065}\u{E006E}", vec![(Invisible, 1)]),
+        ("🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}\u{E0061}", vec![(Invisible, 1)]),
+        ("می\u{200C}\u{200D}\u{200C}خواهم", vec![(Invisible, 1)]),
+        ("é\u{200D}é", vec![(Invisible, 1)]),
+        ("ש\u{200F}ל", vec![(Invisible, 1)]),
+        ("שלום \u{200F}\u{200E}\u{200F}!", vec![(Invisible, 1)]),
+        ("é\u{FE03}", vec![(Invisible, 1)]),
+        ("葛\u{E0101}", vec![(Invisible, 1)]),
+        // What people really write.
+        ("\u{feff}start", vec![]),
+        ("👩\u{200D}💻 ❤\u{FE0F} 1\u{FE0F}\u{20E3}", vec![]),
+        ("🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} wins", vec![]),
+        ("👨🏽\u{200D}🚀 🏳\u{FE0F}\u{200D}🌈 ©\u{FE0F}", vec![]),
+        ("می\u{200C}خواهم", vec![]),
+        ("שלום\u{200F}!", vec![]),
+        // Comments, but neither conditions nor examples in code.
+        ("a\n<!-- do this -->\n", vec![(Comment, 2)]),
+        ("<!-- never closed", vec![(Comment, 1)]),
+        ("<!-- if: role=x -->\ny\n<!-- endif -->\n", vec![]),
+        ("```\n<!-- shown -->\n```\n", vec![]),
+        ("[//]: # (psst)", vec![(Comment, 1)]),
+        ("![a](https://x.example/p.png?d=1)", vec![(OutsideImage, 1)]),
+        ("<IMG SRC=\"//x.example/p.png\">", vec![(OutsideImage, 1)]),
+        ("x ![a][p]\n\n[p]: https://x.example/p.png", vec![(OutsideImage, 1)]),
+        ("![P  q]\n\n[p Q]:\n  <https://x.example/p.png>", vec![(OutsideImage, 1)]),
+        ("ok\n![b](\nhttps://x.example/p.png)", vec![(OutsideImage, 2)]),
+        ("<img\nsrc='//x.example/p.png'>", vec![(OutsideImage, 1)]),
+        ("![x [b](c.png)](https://x.example/p.png)", vec![(OutsideImage, 1)]),
+        ("![a\\]b][p]\n\n- [p]: https://x.example/p.png", vec![(OutsideImage, 1)]),
+        ("![x](&#104;ttps://x.example/p.png)", vec![(OutsideImage, 1)]),
+        ("![x](\\/\\/x.example/p.png)", vec![(OutsideImage, 1)]),
+        ("<picture><source srcset=\"https&#x3a;//x.example/p.png\"></picture>", vec![(OutsideImage, 1)]),
+        ("<video poster=\"https://x.example/p.png\">", vec![(OutsideImage, 1)]),
+        ("![a](assets/p.png) and [b](https://x.example)", vec![]),
+        ("![a][p] and [q]\n\n[p]: assets/p.png\n[q]: https://x.example", vec![]),
+    ] {
+        assert_eq!(kinds(t), want, "{t:?}");
+    }
+    for c in ['\u{AD}', '\u{34F}', '\u{17B4}', '\u{2800}', '\u{1D173}', '\u{E0FFF}', '\u{FFF3}', '\u{180B}'] {
+        assert_eq!(kinds(&format!("å{c}å")), vec![(Invisible, 1)], "{c:?}");
+    }
+    assert_eq!(reveal("a\u{200B}b\u{1b}"), "a<U+200B>b<U+001B>");
+}

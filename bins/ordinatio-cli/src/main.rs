@@ -5,6 +5,7 @@
 
 mod args;
 mod bundle;
+mod clean;
 mod diff;
 mod dream;
 mod instance;
@@ -51,12 +52,15 @@ Every day
   ord show <uri|path> [--version <id>]        Print its text
   ord restore <uri|path> [--version <id>]     Bring back a deleted document or an older text
   ord resolve <path> --ours|--theirs|--merged [--version <id>]
-  ord promote <uri|path> --to working|canonical [--type] [--domain] [--path] [--derived] [--attest-trust]
-  ord promote <proposal> --into <uri|path>    Use a proposal as the new text of a document
+  ord promote <uri|path> --to working|canonical [--type] [--domain] [--path] [--derived]
+              [--version <id>]                Only if this is still the newest version
+              [--attest-trust]                You read it and answer for it. Shows the text first
+  ord promote <proposal> --into <uri|path> [--version <id>] [--attest-trust]
+                                              Use a proposal as the new text of a document
   ord promote <proposal> --reject \"<reason>\"
   ord pin <uri|path> [--off]
   ord hold <uri|path> [--off]                 Legal hold: never expires, cannot be erased
-  ord digest [--format md|json]               What needs your attention
+  ord digest [--all] [--format md|json]       What needs your attention
 Sharing your own documents
   ord share <uri|path> [--with <person|group:name>]... [--write]
                                               With everyone, or with those named
@@ -66,11 +70,12 @@ Sharing your own documents
   ord unshare <uri|path|folder> [--with <name>]... [--recursive] [--dry-run]
   ord shares                                  What is shared, with whom, since when
 Folders for agents
-  ord mount <slice> <dir> [--watch] [--dreaming] [--ephemeral -- <command>...]
-  ord dream [<role>] [--with <folder>]... [-- <command>...]
+  ord mount <slice> <dir> [--watch] [--dreaming] [--ephemeral [--env <NAME>]... -- <command>...]
+  ord dream [<role>] [--with <folder>]... [--env <NAME>]... [-- <command>...]
                                               Let an agent read across everything once and
                                               propose what to use, improve or structure
   ord push <dir> [--confirm-deletes]          Store what changed in the folder; until then nobody else sees it
+           [--remove]                         Then remove the folder, if nothing in it would be lost
   ord render <path> --role <r> [--group <g>]  Preview conditional text
   ord blob fetch <uri> [--out <file>]
 Packs and templates
@@ -103,7 +108,8 @@ Team server
   ord whoami | logout
   ord purge <uri|path> --confirm              Erase a document and its history for good
   ord token mint --agent <agent> [--slice <s>] [--ttl 1h]
-  ord run exec <role> -- <command>            Do a scheduled agent's work, if it is due
+  ord run exec <role> [--env <NAME>]... -- <command>
+                                              Do a scheduled agent's work, if it is due
   ord run claim <role> | finish [--status failed] | list
 Most commands above work with a server as well. Files are edited in a mounted folder.
 
@@ -683,6 +689,13 @@ fn lint(raw: &[String], g: &Global) -> Out {
     lint_output(what, &r.errors, &r.warnings)
 }
 
+/// Like `done`, with the warnings that an answer carries.
+fn done_with(mut t: String, what: &str, j: Json) -> Out {
+    let w = j.get("warnings").and_then(|v| Vec::<ErrorPayload>::from_json(v).ok()).unwrap_or_default();
+    problem_text(&mut t, &[], &w.into_iter().map(|w| (what.to_owned(), w)).collect::<Vec<_>>());
+    done(t, j)
+}
+
 fn lint_output(what: &str, errors: &[ErrorPayload], warnings: &[ErrorPayload]) -> Out {
     let mut t = String::new();
     let label = |v: &[ErrorPayload]| v.iter().map(|e| (what.to_owned(), e.clone())).collect::<Vec<_>>();
@@ -837,7 +850,7 @@ fn restore(raw: &[String], g: &Global) -> Out {
 }
 
 fn restore_output(what: &str, r: &CommitResponse) -> Out {
-    done(format!("Restored {what}\n{}\n", r.uri), r.to_json())
+    done_with(format!("Restored {what}\n{}\n", r.uri), what, r.to_json())
 }
 
 fn resolve(raw: &[String], g: &Global) -> Out {
@@ -861,28 +874,67 @@ fn resolve(raw: &[String], g: &Global) -> Out {
                 _ => Resolution::Merged(fs::read(s.e.files_dir().join(&rel)).map_err(|e| io_problem("The file cannot be read.", e))?),
             };
             let r = s.e.resolve(&s.ctx, &rel, h).map_err(cp)?;
-            done(format!("Resolved {rel}\n"), r.to_json())
+            done_with(format!("Resolved {rel}\n"), &rel, r.to_json())
         }
     }
 }
 
 fn promote(raw: &[String], g: &Global) -> Out {
-    let a = Args::parse(raw, &["to", "type", "domain", "path", "reject", "into"], &["derived", "attest-trust"])?;
+    let a = Args::parse(raw, PROMOTE, &["derived", "attest-trust"])?;
     a.at_most(1)?;
     if a.get("reject").is_some() || a.get("into").is_some() {
         return packs::decide(&a, g);
     }
     let s = g.open()?;
-    let d = s.e.find(&s.ctx, a.need(0, "uri")?).map_err(cp)?;
+    let what = a.need(0, "uri")?;
+    let d = s.e.find(&s.ctx, what).map_err(cp)?;
+    if a.flag("attest-trust") && a.get("version").is_none() {
+        let text = s.e.text_for(&s.ctx, &d, &d.blob_sha256).map_err(cp)?.0;
+        return read_first(&a, what, &d.current_version_id, &text, None);
+    }
     let r = block_on(s.e.promote(&s.ctx, promote_request(&a, &d)?)).map_err(cp)?;
     promote_output(&r)
+}
+
+const PROMOTE: &[&str] = &["to", "type", "domain", "path", "reject", "into", "version"];
+
+/// The command as someone would type it.
+fn command_line(args: &[String]) -> String {
+    let quote = |a: &String| {
+        let plain = !a.is_empty() && a.chars().all(|c| c.is_alphanumeric() || "-_./:=@+,".contains(c));
+        if plain { a.clone() } else { format!("'{}'", a.replace('\'', "'\\''")) }
+    };
+    format!("ord {}", args.iter().map(quote).collect::<Vec<_>>().join(" "))
+}
+
+/// Nobody can answer for a text that they were not shown. So without a version, the text is
+/// shown, and the command that accepts exactly this version.
+fn read_first(a: &Args, what: &str, version: &str, new: &[u8], old: Option<&[u8]>) -> Out {
+    let show = |b: &[u8]| ordinatio_policy::reveal(&String::from_utf8_lossy(b));
+    let text = old.map_or_else(|| show(new), |o| diff::unified(&show(o), &show(new), "now", "proposed"));
+    let mut c = vec!["promote".to_owned(), what.to_owned()];
+    for k in PROMOTE.iter().filter(|k| **k != "version") {
+        c.extend(a.get(k).into_iter().flat_map(|v| [format!("--{k}"), v.to_owned()]));
+    }
+    if a.flag("derived") {
+        c.push("--derived".into());
+    }
+    c.extend(["--attest-trust".into(), "--version".into(), version.to_owned()]);
+    let next = command_line(&c);
+    let j = obj(vec![
+        ("accepted", Json::Bool(false)),
+        ("version_id", Json::Str(version.into())),
+        ("text", Json::Str(text.clone())),
+        ("command", Json::Str(next.clone())),
+    ]);
+    Ok(Output { text: format!("{text}\nNothing was accepted yet. If you answer for this text, run:\n  {next}\n"), json: j, code: 1 })
 }
 
 fn promote_request(a: &Args, d: &Document) -> Result<PromoteRequest, Fail> {
     let to = parse_opt(a.get("to"), "to", "working, canonical", |x| Tier::parse(x).filter(|t| *t != Tier::Session))?;
     Ok(PromoteRequest {
         uri: d.uri.clone(),
-        base_version_id: d.current_version_id.clone(),
+        base_version_id: a.get("version").unwrap_or(&d.current_version_id).to_owned(),
         mode: if a.flag("derived") { PromoteMode::Derived } else { PromoteMode::InPlace },
         to_tier: to.ok_or_else(|| usage("--to is missing.", "ord promote <uri> --to working|canonical"))?,
         to_domain: a.get("domain").map(str::to_owned),
@@ -897,7 +949,7 @@ fn promote_output(r: &PromoteResponse) -> Out {
     if let Some(o) = &r.aliased_from {
         t.push_str(&format!("The old address {o} still works\n"));
     }
-    done(t, r.to_json())
+    done_with(t, &r.uri.to_string(), r.to_json())
 }
 
 fn pin(raw: &[String], g: &Global) -> Out {
@@ -1041,6 +1093,10 @@ fn gateway_output(r: &Report) -> Output {
     list(&mut t, "updated", &r.written);
     list(&mut t, "removed", &r.removed);
     list(&mut t, "kept", &r.kept);
+    list(&mut t, "local", &r.local);
+    if !r.local.is_empty() {
+        t.push_str("Names that start with a dot are settings of this folder, so those files are not stored.\n");
+    }
     list(&mut t, "conflict", &r.conflicts);
     problem_text(&mut t, &r.errors, &r.warnings);
     if r.truncated {
@@ -1055,6 +1111,7 @@ fn gateway_output(r: &Report) -> Output {
         ("written", strs(&r.written)),
         ("removed", strs(&r.removed)),
         ("kept", strs(&r.kept)),
+        ("local", strs(&r.local)),
         ("conflicts", strs(&r.conflicts)),
         ("errors", problems(&r.errors)),
         ("warnings", problems(&r.warnings)),
@@ -1064,7 +1121,7 @@ fn gateway_output(r: &Report) -> Output {
 }
 
 fn mount(raw: &[String], g: &Global) -> Out {
-    let a = Args::parse(raw, &["driver"], &["watch", "ephemeral", "local", "dreaming"])?;
+    let a = Args::parse(raw, &["driver", "env"], &["watch", "ephemeral", "local", "dreaming"])?;
     a.at_most(2)?;
     if let Some(d) = a.get("driver").filter(|d| !["auto", "sync"].contains(d)) {
         return Err(problem(
@@ -1102,7 +1159,7 @@ fn mount(raw: &[String], g: &Global) -> Out {
     let out = gateway_output(&r);
     if a.flag("ephemeral") {
         let push = |m| with_gateway(&s, &root, m, |g| block_on(g.push(false)));
-        return ephemeral(&push, &s.chain[0], &root, &file, &a.rest, out, g.json);
+        return ephemeral(&push, &s.chain[0], &root, &file, &a, &[], out, g.json);
     }
     if !a.flag("watch") {
         return Ok(Output {
@@ -1138,32 +1195,86 @@ fn mount(raw: &[String], g: &Global) -> Out {
     }
 }
 
+/// Whatever in a mounted folder is not stored exactly as it is there: ignored names, links,
+/// settings, a new Git repository. All of it would be lost with the folder.
+fn left_behind(root: &Path, state: &MountState) -> Vec<String> {
+    let stored: std::collections::BTreeMap<&str, &str> = state.files.iter().map(|f| (f.path.as_str(), f.sha256.as_str())).collect();
+    let (mut out, mut todo) = (Vec::new(), vec![String::new()]);
+    while let Some(dir) = todo.pop() {
+        for e in fs::read_dir(root.join(&dir)).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = format!("{dir}{name}");
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if name.starts_with('.') { out.push(path) } else { todo.push(path + "/") }
+            } else if !(name == ".DS_Store"
+                || state.synthesized.contains(&path)
+                || e.file_type().is_ok_and(|t| t.is_file())
+                    && stored.get(path.as_str()).is_some_and(|s| fs::read(e.path()).is_ok_and(|b| sha256::sha256_hex(&b) == **s)))
+            {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Removes a mounted folder after a push, if nothing is lost with it.
+fn remove_folder(root: &Path, file: &StateFile, r: &Report, out: &mut Output) -> Result<(), Fail> {
+    let state = file.load().ok_or_else(|| problem("NotMounted", "The mount state is gone.", "Its file was deleted.", "Mount the slice again"))?;
+    let left = left_behind(root, &state);
+    let whole = r.errors.is_empty() && r.conflicts.is_empty() && left.is_empty();
+    let mut kept = !whole;
+    if whole {
+        // The mount is forgotten first. If only a part can be removed, a later push must not
+        // take the missing files for deleted ones.
+        file.remove();
+        if let Err(e) = fs::remove_dir_all(root) {
+            kept = true;
+            out.code = 1;
+            out.text.push_str(&format!(
+                "The folder {} was removed only in part ({e}). Everything in it is stored, and it is no longer a mounted folder.\nFix: Delete what is left of it yourself\n",
+                root.display()
+            ));
+        }
+    } else {
+        list(&mut out.text, "not sent", &left);
+        out.text.push_str(&format!("The folder {} was kept, because not everything in it was sent.\n", root.display()));
+    }
+    if let Json::Obj(o) = &mut out.json {
+        o.push(("folder_kept".into(), Json::Bool(kept)));
+        o.push(("not_sent".into(), strs(&left)));
+    }
+    Ok(())
+}
+
 /// Runs a command in a fresh mount, sends its changes and removes the folder.
-fn ephemeral(push: &dyn Fn(MountState) -> Result<Report, Fail>, who: &str, root: &Path, file: &StateFile, cmd: &[String], mounted: Output, json: bool) -> Out {
-    let Some((prog, args)) = cmd.split_first() else {
+#[allow(clippy::too_many_arguments)]
+fn ephemeral(
+    push: &dyn Fn(MountState) -> Result<Report, Fail>,
+    who: &str,
+    root: &Path,
+    file: &StateFile,
+    a: &Args,
+    own: &[&str],
+    mounted: Output,
+    json: bool,
+) -> Out {
+    let Some((prog, args)) = a.rest.split_first() else {
         return Err(usage("--ephemeral needs a command.", "ord mount <slice> <dir> --ephemeral -- <command>"));
     };
     if !json {
         eprint!("{}", mounted.text);
     }
-    let status = std::process::Command::new(prog)
-        .args(args)
-        .current_dir(root)
-        .env(ACTING, who)
-        .status()
-        .map_err(|e| io_problem(&format!("`{prog}` cannot be started."), e))?;
+    let mut c = std::process::Command::new(prog);
+    clean::clean(&mut c, &[a.all("env"), own.to_vec()].concat());
+    let status = c.args(args).current_dir(root).env(ACTING, who).status().map_err(|e| io_problem(&format!("`{prog}` cannot be started."), e))?;
     let state = file.load().ok_or_else(|| problem("NotMounted", "The mount state is gone.", "Its file was deleted.", "Mount the slice again"))?;
     let r = push(state)?;
     let mut out = gateway_output(&r);
-    if r.errors.is_empty() && r.conflicts.is_empty() {
-        // Everything arrived, so nothing is lost with the folder.
-        fs::remove_dir_all(root).map_err(|e| io_problem("The folder cannot be removed.", e))?;
-        file.remove();
-    } else {
-        out.text.push_str(&format!("The folder {} was kept, because some changes were not sent.\n", root.display()));
-    }
+    remove_folder(root, file, &r, &mut out)?;
     if !status.success() {
-        out.text.push_str(&format!("The command ended with {status}.\n"));
+        out.text.push_str(&format!("The command ended with {status}. {}\n", clean::HINT));
         out.code = 1;
     }
     if let Json::Obj(o) = &mut out.json {
@@ -1173,17 +1284,22 @@ fn ephemeral(push: &dyn Fn(MountState) -> Result<Report, Fail>, who: &str, root:
 }
 
 fn push(raw: &[String], g: &Global) -> Out {
-    let a = Args::parse(raw, &[], &["confirm-deletes"])?;
+    let a = Args::parse(raw, &[], &["confirm-deletes", "remove"])?;
     a.at_most(1)?;
     let s = g.open()?;
     let dir = a.need(0, "dir")?;
     let root = Path::new(dir).canonicalize().map_err(|e| io_problem(&format!("`{dir}` cannot be opened."), e))?;
-    let state = StateFile::new(&s.inst.data, &root).load().ok_or_else(|| {
+    let file = StateFile::new(&s.inst.data, &root);
+    let state = file.load().ok_or_else(|| {
         problem("NotMounted", format!("`{dir}` is not a mounted slice."), "There is no record of a mount in this folder.", "ord mount <slice> <dir>")
     })?;
     let s = mount_session(s, &state)?;
     let r = with_gateway(&s, &root, state, |g| block_on(g.push(a.flag("confirm-deletes"))))?;
-    Ok(gateway_output(&r))
+    let mut out = gateway_output(&r);
+    if a.flag("remove") {
+        remove_folder(&root, &file, &r, &mut out)?;
+    }
+    Ok(out)
 }
 
 fn render(raw: &[String], g: &Global) -> Out {

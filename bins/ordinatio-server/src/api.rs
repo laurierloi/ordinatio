@@ -498,7 +498,7 @@ impl App {
                 e.reject(ctx, what()?, f.need("reason")?)?;
                 obj(vec![("rejected", s(what()?))])
             }
-            ("POST", "/v1/documents/accept") => e.accept_into(ctx, what()?, f.need("into")?, f.flag("attest_trust"))?.to_json(),
+            ("POST", "/v1/documents/accept") => e.accept_into(ctx, what()?, f.need("into")?, f.opt("version"), f.flag("attest_trust"))?.to_json(),
             ("POST", "/v1/documents/new") => {
                 let n = e.from_template(f.need("type")?, f.need("title")?, f.need("domain")?, f.opt("project"))?;
                 obj(vec![("path", s(&n.path)), ("text", s(&n.text))])
@@ -554,7 +554,7 @@ impl App {
             }
             ("GET", "/v1/shares") => e.shared_documents(ctx)?.to_json(),
 
-            ("GET", "/v1/digest") => e.digest(ctx)?.to_json(),
+            ("GET", "/v1/digest") => e.digest(ctx, f.opt("all") == Some("true"))?.to_json(),
             ("GET", "/v1/graph") => {
                 Self::need(c, Capability::GraphRead)?;
                 let form = f.opt("format").unwrap_or("jsonl");

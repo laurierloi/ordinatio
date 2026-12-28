@@ -86,7 +86,9 @@ impl<B: Backend> Engine<B> {
         let s = self.slice(&q.slice_id)?;
         let now = self.now();
         let seq = self.store.latest_seq().map_err(store_error)?;
-        let (docs, truncated) = self.slice_documents(ctx, &q.slice_id, q.budget.as_ref())?;
+        let (mut docs, truncated) = self.slice_documents(ctx, &q.slice_id, q.budget.as_ref())?;
+        // Whoever works in the folder starts programs there, so it holds no settings for them.
+        docs.retain(|d| !ordinatio_parser::ignore::is_settings_path(&d.path));
         let prefixed = match s.layout {
             Layout::Flat => false,
             Layout::DomainPrefixed => true,
@@ -115,7 +117,7 @@ impl<B: Backend> Engine<B> {
                 (true, false) => Action::Propose,
                 _ => Action::Write,
             };
-            let writable = d.tier != Tier::Canonical && authorize(ctx, d, &grants, action, now).is_ok();
+            let writable = d.tier != Tier::Canonical && self.changeable(ctx, &d.path) && authorize(ctx, d, &grants, action, now).is_ok();
             let mut e = ManifestEntry {
                 uri: d.uri.clone(),
                 path,
@@ -228,6 +230,15 @@ impl<B: Backend> Engine<B> {
                 index.push_str("| Path | About | Type | Tier | Trust | Visibility | Access | Address |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n");
                 let listed: BTreeSet<String> = docs.iter().take(cap).map(|d| d.uri.to_string()).collect();
                 let openings = self.store.openings(ctx, &listed, now).map_err(store_error)?;
+                // What a document was made from explains why it is trusted so little.
+                let from: BTreeMap<String, &Document> = docs.iter().map(|d| (d.uri.to_string(), d)).collect();
+                let derived = &self.cfg.prefix_map.derived_from_predicate;
+                let weak = |d: &Document| {
+                    let made_from = quads.iter().filter(|q| q.source_uri == d.uri && q.predicate == *derived).filter_map(|q| from.get(&q.object_value));
+                    made_from
+                        .min_by_key(|s| s.source_trust.rank())
+                        .filter(|s| s.source_trust == d.source_trust && s.source_trust.rank() <= SourceTrust::Mixed.rank())
+                };
                 let paths: BTreeMap<&Uri, &str> = docs.iter().zip(entries).map(|(d, e)| (&d.uri, e.path.as_str())).collect();
                 for (d, e) in docs.iter().zip(entries).take(cap) {
                     let access = if e.mode == FileMode::ReadWrite { "edit" } else { "read" };
@@ -235,6 +246,10 @@ impl<B: Backend> Engine<B> {
                     if let Some(why) = self.outdated(ctx, d, &paths) {
                         about = format!("**Outdated: {why}.** {about}");
                     }
+                    let trust = match weak(d) {
+                        Some(s) => format!("{}, from `{}`", d.source_trust, s.path),
+                        None => d.source_trust.to_string(),
+                    };
                     let _ = writeln!(
                         index,
                         "| {} | {} | {} | {} | {} | {} | {access} | {} |",
@@ -242,7 +257,7 @@ impl<B: Backend> Engine<B> {
                         cell(about.trim()),
                         d.doc_type,
                         d.tier,
-                        d.source_trust,
+                        cell(&trust),
                         d.visibility,
                         d.uri
                     );

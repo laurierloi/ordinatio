@@ -7,7 +7,9 @@ pub mod cron;
 pub mod packs;
 pub mod toml;
 
+use ordinatio_core::nfc::nfc_lower;
 use ordinatio_core::*;
+use ordinatio_parser::ignore::{as_opened, is_settings_path};
 use ordinatio_parser::yaml::{self, Value};
 use ordinatio_parser::{DomainDefaults, LiteralProperty, PathRule, PrefixMap, glob_match};
 use ordinatio_policy::{LintLevel, TemplateSpec, agent_may_hold, delegate, parse_capability, unusual_for_agent};
@@ -119,6 +121,10 @@ pub struct Principal {
     pub identities: BTreeSet<(String, String)>,
     /// Tools that an MCP gateway may offer, as patterns such as `github:get_*`.
     pub tools: BTreeSet<String>,
+    /// Paths that this principal cannot change. Proposals stay possible.
+    pub read_only: Vec<String>,
+    /// If set, the only paths that this principal can change, apart from proposals.
+    pub writable: Vec<String>,
     /// Systems that `connector:export` covers. Empty means all.
     pub export_systems: BTreeSet<String>,
 }
@@ -221,6 +227,8 @@ pub struct Config {
     pub proposal_globs: Vec<String>,
     /// Paths whose text needs a person to vouch for it.
     pub attest_globs: Vec<String>,
+    /// How many proposals of one agent may wait for a decision.
+    pub max_waiting_proposals: usize,
     /// Folder for upstream changes to documents that were customized here.
     pub pack_updates_path: Option<String>,
     /// Folder for documents rewritten by `ord migrate-docs`.
@@ -368,6 +376,11 @@ const VISIBILITIES: &str = "private, scoped or shared";
 const POLICIES: &str = "none, local_only or approved_cloud";
 const TRUSTS: &str = "human_authored, agent_derived, untrusted_external or mixed";
 
+/// Stored paths are lowercase, so a pattern in capitals would silently match nothing.
+fn globs(v: Vec<String>) -> Vec<String> {
+    v.iter().map(|g| nfc_lower(g)).collect()
+}
+
 fn slug(s: &str) -> Option<String> {
     uri::is_slug(s).then(|| s.to_owned())
 }
@@ -488,8 +501,8 @@ impl Config {
         }
         h.done()?;
         let mut pol = top.sub("policy")?;
-        let proposal_globs = pol.list("proposal_globs")?;
-        let attest_globs = pol.list("attest_globs")?;
+        let proposal_globs = globs(pol.list("proposal_globs")?);
+        let attest_globs = globs(pol.list("attest_globs")?);
         let folder = |v: Option<String>| -> Res<Option<String>> {
             match v {
                 Some(v) if PathValidator::validate("x", &format!("{v}/a.md")).is_ok_and(|p| p.path == format!("{v}/a.md")) => Ok(Some(v)),
@@ -500,6 +513,7 @@ impl Config {
         let pack_updates_path = folder(pol.text("pack_updates_path")?)?;
         let schema_migrations_path = folder(pol.text("schema_migrations_path")?)?;
         let transfers_path = folder(pol.text("transfers_path")?)?;
+        let max_waiting_proposals = pol.num("max_waiting_proposals")?.unwrap_or(20).min(100_000) as usize;
         let public_links = match pol.get("public_links") {
             None => false,
             Some(Value::Bool(b)) => *b,
@@ -523,6 +537,7 @@ impl Config {
             path_rules: vec![],
             proposal_globs,
             attest_globs,
+            max_waiting_proposals,
             pack_updates_path,
             schema_migrations_path,
             transfers_path,
@@ -583,7 +598,7 @@ impl Config {
         r.done()?;
         for mut x in top.rows("path_rules")? {
             self.path_rules.push(PathRule {
-                glob: x.need("glob")?,
+                glob: nfc_lower(&x.need("glob")?),
                 doc_type: x.one_of("type", "a lowercase name", slug)?,
                 tier: x.one_of("tier", TIERS, Tier::parse)?,
                 visibility: x.one_of("visibility", VISIBILITIES, Visibility::parse)?,
@@ -765,6 +780,8 @@ impl Config {
                 }
                 let me = Principal {
                     identities,
+                    read_only: globs(p.list("read_only")?),
+                    writable: globs(p.list("writable")?),
                     tools: p.list("tools")?.into_iter().collect(),
                     export_systems: p.list("export_systems")?.into_iter().collect(),
                     kind,
@@ -855,8 +872,16 @@ impl Config {
         self.proposal_globs.iter().any(|g| glob_match(g, path))
     }
 
+    /// Whether everyone in `chain` may change what is at this path, as far as `read_only`
+    /// and `writable` go.
+    pub fn may_change<'a>(&self, chain: impl IntoIterator<Item = &'a String>, path: &str) -> bool {
+        let any = |l: &[String]| l.iter().any(|g| glob_match(g, path));
+        self.is_proposal_path(path)
+            || chain.into_iter().filter_map(|id| self.principals.get(id)).all(|p| (p.writable.is_empty() || any(&p.writable)) && !any(&p.read_only))
+    }
+
     pub fn needs_attestation(&self, path: &str) -> bool {
-        self.attest_globs.iter().any(|g| glob_match(g, path))
+        is_settings_path(path) || self.attest_globs.iter().any(|g| glob_match(g, path) || glob_match(g, &as_opened(path)))
     }
 
     /// The effective rights of `chain`, from the acting principal to the root.
@@ -1000,8 +1025,8 @@ fn slice(file: &str, v: &Value) -> Res<SliceConfig> {
             Some(v) => v,
             None => return fail(file, format!("`tiers` may contain only {TIERS}")),
         },
-        include: t.list("include")?,
-        exclude: t.list("exclude")?,
+        include: globs(t.list("include")?),
+        exclude: globs(t.list("exclude")?),
         layout: t
             .one_of("projection_layout", "flat, domain_prefixed or auto", |s| match s {
                 "flat" => Some(Layout::Flat),

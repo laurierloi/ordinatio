@@ -9,7 +9,8 @@ max_delegation_depth = 2
 passthrough_globs = ["assets/**", "*.png", "*.pdf", "*.m4a", "*.canvas"]
 max_blob_bytes = 26214400
 lazy_threshold_bytes = 10485760
-allow_inline_text_types = [".csv", ".json", ".toml", ".txt"]
+# Not .json or .toml: some agents start programs that such a file in their folder names.
+allow_inline_text_types = [".csv", ".txt"]
 
 [validators]
 # `ord validate` runs these files, and only while they have exactly this content.
@@ -17,7 +18,10 @@ allowed_hooks = ["validators/shapes.py sha256:6baa1db85deb9023e86650ea7c22f7fa27
 
 [policy]
 proposal_globs = ["inbox/proposals/**", "dreams/**"]
-attest_globs = ["rules/**", "skills/**"]
+# Agents read these and do what they say, so a person answers for every change. Claude Code and
+# others also follow CLAUDE.md and AGENTS.md, in any folder.
+attest_globs = ["rules/**", "skills/**", "**/CLAUDE*.md", "**/AGENTS*.md", "**/GEMINI*.md"]
+max_waiting_proposals = 20
 pack_updates_path = "inbox/proposals/pack-updates"
 schema_migrations_path = "inbox/proposals/schema-migrations"
 transfers_path = "inbox/transfers"

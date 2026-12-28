@@ -5,6 +5,7 @@
 //! caller then leaves the file untouched. Each top-level key records its lines, so
 //! healing can edit one key and keep every other byte.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +131,7 @@ impl Parser {
     }
 
     fn mapping(&mut self, indent: usize, depth: usize, out: &mut Vec<Entry>) -> Res<()> {
+        let mut seen = HashSet::new();
         while self.next_content()? {
             let line = self.i;
             let n = indent_of(&self.lines[line]);
@@ -146,7 +148,7 @@ impl Parser {
             let Some((key, rest)) = split_key(&t, line)? else {
                 return err(line, "expected `key: value`");
             };
-            if out.iter().any(|e| e.key == key) {
+            if !seen.insert(key.clone()) {
                 return err(line, format!("duplicate key `{key}`"));
             }
             self.i += 1;
@@ -431,6 +433,7 @@ impl Flow<'_> {
             Some(b'{') => {
                 self.i += 1;
                 let mut out: Vec<(String, Value)> = Vec::new();
+                let mut seen = HashSet::new();
                 loop {
                     self.ws();
                     match self.peek() {
@@ -447,7 +450,7 @@ impl Flow<'_> {
                     let Some(k) = k.scalar() else {
                         return err(self.line, "a key must be plain text; quote `{{...}}`");
                     };
-                    if out.iter().any(|(x, _)| *x == k) {
+                    if !seen.insert(k.clone()) {
                         return err(self.line, format!("duplicate key `{k}`"));
                     }
                     self.ws();

@@ -68,6 +68,19 @@ fn from_one_instance_to_another() {
     assert_ne!(nb, b);
     assert!(t.contains(&format!("[[{nb}]]")) && t.contains("external_ref: scr://work/"), "{t}");
     assert!(q.read(&at("assets/pic.png.meta.yaml")).contains("photo"));
+    // What nobody sees in it is named, in the text and in a description.
+    let mut b = r.bundle.clone();
+    for (path, from, to) in [("work/b.md", "\n---\n", "\n---\n\u{200B}"), ("work/assets/pic.png.meta.yaml", "photo", "pho\u{200B}to")] {
+        let f = b.files.iter_mut().find(|f| f.path == path).unwrap();
+        f.content_base64.0 = String::from_utf8(f.content_base64.0.clone()).unwrap().replacen(from, to, 1).into_bytes();
+        let e = b.manifest.documents.iter_mut().find(|e| e.path == path).unwrap();
+        (e.size, e.sha256) = (f.content_base64.0.len() as i64, sha256::sha256_hex(&f.content_base64.0));
+    }
+    let h = q.e.import_bundle(&q.me(), &b, "personal").unwrap();
+    let marked: Vec<_> = h.warnings.iter().flatten().filter(|w| w.error.code == "HiddenText").map(|w| w.path.rsplit('/').next().unwrap()).collect();
+    assert_eq!(marked, ["pic.png", "b.md"], "{h:?}");
+    let d = q.e.digest(&q.me(), false).unwrap();
+    assert!(d.sections.iter().flat_map(|s| &s.items).any(|i| i.what.ends_with("b.md") && i.why.contains("invisible characters")), "{d:?}");
     // The same bundle again changes nothing.
     let again = q.e.import_bundle(&q.me(), &r.bundle, "personal").unwrap();
     assert!(again.imported.is_empty() && again.present.len() == 3 && again.skipped.is_empty(), "{again:?}");
