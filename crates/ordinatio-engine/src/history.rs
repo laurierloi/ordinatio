@@ -31,16 +31,17 @@ impl<B: Backend> Engine<B> {
     /// A deleted document that the caller may bring back. The last one deleted wins,
     /// because several can have had the same path.
     fn deleted(&self, ctx: &CallerContext, what: &str) -> CpResult<Option<Document>> {
-        let id = Uri::parse(what).map(|u| u.ulid());
-        let place = what.strip_prefix("files/").unwrap_or(what).split_once('/').map(|(d, p)| (d, nfc::nfc_lower(p)));
-        let is_it = |d: &Document| match (id, &place) {
-            // Promotion changes the address, but not its identifier.
-            (Some(id), _) => d.uri.ulid() == id,
-            (None, Some((domain, path))) => d.domain == *domain && d.path == *path,
-            _ => false,
+        let what = what.strip_prefix("files/").unwrap_or(what);
+        let key;
+        let at = match (Uri::parse(what), what.split_once('/')) {
+            (Some(u), _) => Gone::Id(u.ulid()),
+            (None, Some((domain, p))) => {
+                key = nfc::nfc_lower(p);
+                Gone::Path { domain, path: &key }
+            }
+            _ => return Ok(None),
         };
-        let mut all: Vec<Document> = self.store.documents(ctx).map_err(store_error)?.into_iter().filter(|d| d.deleted_at.is_some() && is_it(d)).collect();
-        all.sort_by_key(|d| std::cmp::Reverse(d.deleted_at));
+        let all = self.store.deleted(ctx, &at).map_err(store_error)?;
         for d in all {
             if self.may_restore(ctx, &d)? {
                 return Ok(Some(d));
@@ -118,9 +119,10 @@ impl<B: Backend> Engine<B> {
         let stored = |v: &str| self.version_text(ctx, &d, v)?.ok_or_else(|| store_error(StoreError::NotFound));
         let mut text = stored(version.unwrap_or(&d.current_version_id))?;
         if self.is_markdown(&d.path) {
-            // The old text says how far it is trusted. Who may see and use the document
-            // was decided since, so that stays.
-            let keep = |k: &str| k != "source_trust" && (IDENTITY.contains(&k) || matches!(k, "type" | "model_policy" | "no_dream"));
+            // The old text says how far it is trusted. Who may see and use the document, and
+            // whether it still holds, was decided since, so that stays.
+            const DECIDED: [&str; 5] = ["type", "model_policy", "no_dream", "status", "superseded_by"];
+            let keep = |k: &str| k != "source_trust" && (IDENTITY.contains(&k) || DECIDED.contains(&k));
             let now = stored(&d.current_version_id)?;
             text = merge_text(&String::from_utf8_lossy(&now), &String::from_utf8_lossy(&text), keep).into_bytes();
         }

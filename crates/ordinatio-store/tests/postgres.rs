@@ -411,6 +411,8 @@ fn large_tables_stay_fast() {
     let q = SearchQuery { text: "which word7 text wor".into(), any_word: true, ..q };
     let question = time(&|| s.search(&c, &q, T0).unwrap().len());
     assert!(question.0 == 20 && question.1 < Duration::from_secs(4), "a question took {:?}", question.1);
+    let best = s.search(&c, &SearchQuery { limit: 60, ..q }, T0).unwrap();
+    assert!(best.iter().all(|h| h.doc.path[1..].trim_end_matches(".md").parse::<u32>().unwrap() % 1000 == 7), "the telling word decides");
     println!("100k documents: question in {:?}", question.1);
     let uri = Uri::parse("scr://acme/note/01000000000000000000000002").unwrap();
     let one = time(&|| usize::from(s.get_by_uri(&c, &uri, T0).unwrap().document().is_some()));

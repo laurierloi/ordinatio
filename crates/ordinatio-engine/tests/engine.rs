@@ -937,6 +937,40 @@ fn history_brings_texts_back() {
     p.check();
 }
 
+/// An older text does not bring back a document that was replaced.
+#[test]
+fn restoring_keeps_what_was_decided() {
+    let p = Pc::new("pc");
+    p.write("work/new.md", "new\n");
+    p.write("work/old.md", "first\n");
+    p.clean_sync();
+    let (new, first) = (p.doc("work/new.md").uri, p.doc("work/old.md").current_version_id);
+    p.write("work/old.md", &p.read("work/old.md").replace("---\nfirst", &format!("status: superseded\nsuperseded_by: \"{new}\"\n---\nsecond")));
+    p.clean_sync();
+    assert_eq!(p.doc("work/old.md").status, DocStatus::Superseded);
+    p.e.restore(&p.me(), "work/old.md", Some(&first)).unwrap();
+    let d = p.doc("work/old.md");
+    assert_eq!((d.status, d.superseded_by), (DocStatus::Superseded, Some(new)));
+    assert!(p.read("work/old.md").contains("first"));
+    p.check();
+}
+
+/// A time on a full second is written shorter, which once put it after later ones.
+#[test]
+fn versions_are_in_order_within_a_second() {
+    let p = Pc::new("pc");
+    p.write("work/a.md", "one\n");
+    p.clean_sync();
+    for n in ["two", "three", "four"] {
+        p.tick(1);
+        p.write("work/a.md", &format!("{n}\n"));
+        p.clean_sync();
+    }
+    let h = p.e.history(&p.me(), "work/a.md").unwrap();
+    assert!(h.versions.iter().any(|v| v.at.0 % 1000 == 0), "{h:?}");
+    assert!(h.versions[0].current && h.versions[3].change == "created" && h.versions.windows(2).all(|w| w[0].at > w[1].at), "{h:?}");
+}
+
 /// An agent cannot bring back a text that it was never allowed to read.
 #[test]
 fn restoring_reveals_nothing() {

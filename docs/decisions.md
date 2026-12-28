@@ -61,8 +61,8 @@ untouched and reported. Headings are recognized in the `#` style only.
     is filled in. Elsewhere it stores the document at once.
 
 16. **`ord log` and `ord restore`** are additions. Restoring takes the text and the fields that
-    describe it, including how far it is trusted. Address, owner and readers, tier and model
-    policy stay as they are now, so that an old text cannot undo a later decision.
+    describe it, including how far it is trusted. Address, owner and readers, tier, model
+    policy, `status` and `superseded_by` stay as they are now, so that an old text cannot undo a later decision.
 
 ## Search and index
 

@@ -236,6 +236,16 @@ pub struct Fork {
     pub blob_sha256: String,
 }
 
+/// How to name a document that may be gone.
+pub enum Gone<'a> {
+    /// The part of an address that promotion does not change.
+    Id(Ulid),
+    Path {
+        domain: &'a str,
+        path: &'a str,
+    },
+}
+
 /// What the shared engine needs beyond [`MetadataStore`]. Both hosts provide it, so
 /// saving, promoting, sharing and the rest exist only once (INV-11).
 ///
@@ -251,6 +261,8 @@ pub trait SharedStore: MetadataStore {
     fn held_by(&self, ctx: &CallerContext, domain: &str, path: &str, owner: &str) -> StoreResult<Option<Document>>;
     /// Every document, deleted ones included.
     fn documents(&self, ctx: &CallerContext) -> StoreResult<Vec<Document>>;
+    /// The deleted documents of an identifier or a path, the last one deleted first.
+    fn deleted(&self, ctx: &CallerContext, at: &Gone<'_>) -> StoreResult<Vec<Document>>;
     /// All shares, also for callers who may edit the text but not the shares.
     fn share_state(&self, ctx: &CallerContext, uri: &Uri) -> StoreResult<Vec<Share>>;
     fn shared_through(&self, ctx: &CallerContext, origin: &str) -> StoreResult<Vec<Document>>;

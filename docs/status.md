@@ -70,7 +70,7 @@ allows 250 ms). Saving over HTTP takes about 10 ms for each document.
 | Remotes through rclone | `crates/ordinatio-driver-rclone/tests/exchange.rs`, with a simulation of three machines and edits on the remote, and `bins/ordinatio-cli/tests/remote.rs` |
 | Older versions and deleted documents: `ord log`, `ord show`, `ord restore` (FR-02) | `history_brings_texts_back`, `restoring_reveals_nothing`, `versions_come_back`, `working_with_a_server` |
 | Summaries and outdated marks in the index (FR-12) | `outdated_documents_are_marked` |
-| Questions as searches (FR-11) | The store contract on both databases. Sixteen questions about these documents must find at least 13 answers among the first five results. On 28 December 2026 it was 16 with SQLite and 15 with PostgreSQL. |
+| Questions as searches (FR-11) | The store contract on both databases. Sixteen questions about these documents must find at least 13 answers among the first five results. On 28 December 2026 all 16 did, with both. |
 | Links that open without signing in | `links_open_without_signing_in`, `working_with_a_server` |
 
 ## Tests under bad conditions

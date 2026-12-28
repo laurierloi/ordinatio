@@ -622,15 +622,17 @@ impl MetadataStore for PostgresStore {
             return Ok(Vec::new());
         }
         self.with(ctx, now, |c| {
-            // Every word must occur. Or each word is searched on its own, and counts the more
-            // the fewer documents have it, as in SQLite. One found in half of them counts
-            // next to nothing. The limit keeps very common words from being slow.
+            // Every word must occur. Or each word counts the more the fewer documents have it,
+            // as in SQLite. Those in more than half of the documents say next to nothing and
+            // would be slow to rank, so they are left out unless there is no other.
             let (terms, best, query) = if q.any_word {
-                let best = "(SELECT hit, sum(found * weight) AS rank FROM (
-                     SELECT hit, b.rank AS found, greatest(ln((total - count(*) OVER w + 0.5) / (count(*) OVER w + 0.5)), 0.000001) AS weight
-                     FROM unnest($1::TEXT[]) word CROSS JOIN LATERAL app.best_matches(to_tsquery('simple', word), $2, $3, $4, $5, 5000) b
-                     CROSS JOIN (SELECT count(*) AS total FROM documents WHERE deleted_at IS NULL) n
-                     WINDOW w AS (PARTITION BY word)) x GROUP BY hit ORDER BY 2 DESC, hit COLLATE \"C\" LIMIT $6::BIGINT)";
+                let best = "(WITH total AS MATERIALIZED (SELECT count(*) AS n FROM documents WHERE deleted_at IS NULL),
+                     words AS MATERIALIZED (SELECT to_tsquery('simple', word) AS q, (SELECT count(*) FROM app.readable_matches(to_tsquery('simple', word))) AS df
+                         FROM unnest($1::TEXT[]) word),
+                     telling AS MATERIALIZED (SELECT q, greatest(ln((n - df + 0.5) / (df + 0.5)), 0.000001) AS weight FROM words, total
+                         WHERE df > 0 AND (df * 2 <= n OR NOT EXISTS (SELECT 1 FROM words, total WHERE df > 0 AND df * 2 <= n)))
+                     SELECT hit, sum(b.rank * weight) AS rank FROM telling CROSS JOIN LATERAL app.best_matches(telling.q, $2, $3, $4, $5, NULL) b
+                     GROUP BY hit ORDER BY 2 DESC, hit COLLATE \"C\" LIMIT $6::BIGINT)";
                 (array(prefix_last(words)), best, "to_tsquery('simple', array_to_string($1::TEXT[], ' | '))")
             } else {
                 let best = "app.best_matches(to_tsquery('simple', $1), $2, $3, $4, $5, $6::BIGINT)";
@@ -883,6 +885,17 @@ impl SharedStore for PostgresStore {
     fn documents(&self, ctx: &CallerContext) -> Res<Vec<Document>> {
         self.with(ctx, Timestamp(0), |c| {
             c.query(&format!("SELECT {} FROM documents ORDER BY uri COLLATE \"C\"", doc_cols()), &[])?.into_iter().map(doc_from).collect()
+        })
+    }
+
+    fn deleted(&self, ctx: &CallerContext, at: &Gone<'_>) -> Res<Vec<Document>> {
+        let (filter, p) = match at {
+            Gone::Id(id) => ("uri LIKE $1", vec![Some(format!("%/{id}"))]),
+            Gone::Path { domain, path } => ("domain = $1 AND path = $2", vec![t(domain), t(path)]),
+        };
+        self.with(ctx, Timestamp(0), |c| {
+            let sql = format!("SELECT {} FROM documents WHERE deleted_at IS NOT NULL AND {filter} ORDER BY deleted_at DESC, uri COLLATE \"C\"", doc_cols());
+            c.query(&sql, &p)?.into_iter().map(doc_from).collect()
         })
     }
 
