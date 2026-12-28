@@ -279,6 +279,7 @@ impl<B: Backend> Engine<B> {
             };
             let d = self.describe(ctx, domain, &vp.path, asset, bytes, existing.as_ref(), started.as_deref(), minted, ts)?;
             subject = d.asset;
+            warnings.extend(d.lowered);
             (d.rec, d.text, None)
         } else {
             (self.asset_record(ctx, domain, &vp.path, existing.as_ref(), minted, ts)?, bytes.to_vec(), None)
@@ -520,14 +521,16 @@ impl<B: Backend> Engine<B> {
         Ok(was.filter(|w| *w != SourceTrust::HumanAuthored && new.source_trust == SourceTrust::HumanAuthored))
     }
 
-    /// Whether the caller's `read_only` and `writable` patterns let this path change.
+    /// Whether the caller's `read_only` and `writable` patterns let this path change. A
+    /// description sets things for its file, so both must be allowed.
     pub(crate) fn changeable(&self, ctx: &CallerContext, path: &str) -> bool {
-        self.cfg.may_change([&ctx.principal_id].into_iter().chain(&ctx.act_chain), path)
+        let may = |p: &str| self.cfg.may_change([&ctx.principal_id].into_iter().chain(&ctx.act_chain), p);
+        may(path) && self.described(path).is_none_or(|p| may(&p))
     }
 
     /// What an agent derives from a source is trusted no more than that source (FR-30).
     /// Returns the lower trust and the reason. A person who writes decides for themselves.
-    fn source_ceiling(&self, ctx: &CallerContext, f: &ordinatio_parser::CoreFrontmatter) -> CpResult<Option<(SourceTrust, ErrorPayload)>> {
+    pub(crate) fn source_ceiling(&self, ctx: &CallerContext, f: &ordinatio_parser::CoreFrontmatter) -> CpResult<Option<(SourceTrust, ErrorPayload)>> {
         if ctx.kind == PrincipalKind::Human {
             return Ok(None);
         }

@@ -325,6 +325,15 @@ impl<C: ControlPlane, W: Workspace> GatewayCore<'_, C, W> {
                 let f = &self.state.files[i];
                 if !moved.contains(&i) && (uri.as_ref() == Some(&f.uri) || (uri.is_none() && disk[path] == f.sha256)) {
                     moved.insert(i);
+                    r.warnings.push((
+                        f.path.clone(),
+                        ErrorPayload::new(
+                            "NotDeleted",
+                            format!("`{}` was not deleted, and is here again.", f.path),
+                            format!("`{path}` is the same document, so it may only have been moved. Such names are not stored."),
+                            "To delete the document, delete that file as well",
+                        ),
+                    ));
                     self.state.files[i].path.clear();
                     break;
                 }

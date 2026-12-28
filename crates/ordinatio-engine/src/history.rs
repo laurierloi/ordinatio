@@ -104,10 +104,11 @@ impl<B: Backend> Engine<B> {
             let now = stored(&d.current_version_id)?;
             text = merge_text(&String::from_utf8_lossy(&now), &String::from_utf8_lossy(&text), keep).into_bytes();
         } else if self.described(&d.path).is_some() {
-            // The same for a description. Without these lines, the file keeps what it has.
-            let old = String::from_utf8_lossy(&text);
-            let bare =
-                merge_text("", &format!("---\n{}\n---\n", old.trim_start_matches("---\n").trim_end()), |k| IDENTITY.contains(&k) || DECIDED.contains(&k));
+            // The same for a description. Without these lines, the file keeps what it has,
+            // except for whether it still holds, which only the description says.
+            let page = |b: &[u8]| format!("---\n{}\n---\n", String::from_utf8_lossy(b).trim_start_matches("---\n").trim_end());
+            let bare = merge_text("", &page(&text), |k| IDENTITY.contains(&k) || DECIDED.contains(&k));
+            let bare = merge_text(&page(&stored(&d.current_version_id)?), &bare, |k| DECIDED[3..].contains(&k));
             text = bare.trim_start_matches("---\n").trim_end_matches("---\n").as_bytes().to_vec();
         }
         Ok(text)

@@ -110,6 +110,47 @@ fn line_of(text: &str, at: usize) -> usize {
     text[..at].matches('\n').count() + 1
 }
 
+/// Where a text shows an image from another server: `![a](b)`, `![a][b]` with `[b]: c`
+/// elsewhere, or `<img>`. Each may go on in the next line.
+fn outside_images(text: &str) -> Vec<usize> {
+    // Keeps every position as it is.
+    let low = text.to_ascii_lowercase();
+    let web = |s: &str| {
+        let s = s.trim_start_matches(|c: char| c.is_whitespace() || c == '<');
+        s.starts_with("http://") || s.starts_with("https://") || s.starts_with("//")
+    };
+    let name = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut named = std::collections::BTreeSet::new();
+    let mut at = 0;
+    for line in low.split_inclusive('\n') {
+        let indent = line.len() - line.trim_start_matches([' ', '>']).len();
+        if let Some((label, to)) = low[at + indent..].strip_prefix('[').and_then(|r| r.split_once("]:"))
+            && !label.contains("\n\n")
+            && web(to)
+        {
+            named.insert(name(label));
+        }
+        at += line.len();
+    }
+    let mut out = Vec::new();
+    for (i, _) in low.match_indices("![") {
+        let rest = low[i + 2..].split("\n\n").next().unwrap_or("");
+        let direct = rest.split_once("](").is_some_and(|(_, to)| web(to));
+        let (alt, more) = rest.split_once(']').unwrap_or((rest, ""));
+        let label = more.strip_prefix('[').and_then(|m| m.split_once(']')).map_or("", |x| x.0);
+        if direct || named.contains(&name(if label.trim().is_empty() { alt } else { label })) {
+            out.push(i);
+        }
+    }
+    for (i, _) in low.match_indices("<img") {
+        let tag = low[i..].split('>').next().unwrap_or("");
+        if tag.contains("http://") || tag.contains("https://") || tag.contains("\"//") || tag.contains("'//") || tag.contains("=//") {
+            out.push(i);
+        }
+    }
+    out
+}
+
 /// Everything of these kinds in a text, in the order of its lines. Invisible characters are
 /// reported once for each line.
 pub fn find_hidden(text: &str) -> Vec<Hidden> {
@@ -129,14 +170,13 @@ pub fn find_hidden(text: &str) -> Vec<Hidden> {
         if low.trim_start().starts_with("[//]:") {
             out.push(Hidden { kind: HiddenKind::Comment, line: n + 1, what: "a comment that a rendered page leaves out".into() });
         }
-        let web = |s: &str| s.contains("http://") || s.contains("https://") || s.contains("\"//") || s.contains("(//");
-        let image =
-            low.match_indices("![").any(|(i, _)| low[i..].split_once("](").is_some_and(|(_, to)| web(&format!("({}", to.split(')').next().unwrap_or("")))))
-                || low.match_indices("<img").any(|(i, _)| web(low[i..].split('>').next().unwrap_or("")));
-        if image {
-            out.push(Hidden { kind: HiddenKind::OutsideImage, line: n + 1, what: "an image from another server".into() });
-        }
     }
+    out.extend(outside_images(text).into_iter().map(|at| Hidden {
+        kind: HiddenKind::OutsideImage,
+        line: line_of(text, at),
+        what: "an image from another server".into(),
+    }));
+    out.dedup_by(|a, b| a == b);
     out.sort_by_key(|h| (h.line, h.kind));
     out
 }

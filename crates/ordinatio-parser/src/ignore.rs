@@ -18,7 +18,14 @@ pub fn is_generated(path: &str) -> bool {
 /// Names that start with a dot hold settings that programs load by themselves, and some of
 /// those settings start other programs. There are too many to list, so all of them count.
 pub fn is_settings_path(path: &str) -> bool {
-    path.split('/').any(|s| s.starts_with('.'))
+    as_opened(path).split('/').any(|s| s.starts_with('.'))
+}
+
+/// A path as the most lenient file systems compare it. They skip characters that nobody
+/// sees, and take the long s for an s.
+pub fn as_opened(path: &str) -> String {
+    let unseen = |c: &char| matches!(c, '\u{AD}' | '\u{34F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{E0000}'..='\u{E0FFF}');
+    path.chars().filter(|c| !unseen(c)).map(|c| if c == '\u{17F}' { 's' } else { c }).collect()
 }
 
 /// Editor and system files, always ignored.

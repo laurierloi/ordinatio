@@ -1182,6 +1182,24 @@ fn mount(raw: &[String], g: &Global) -> Out {
     }
 }
 
+/// Whatever in a mounted folder has a name that starts with a dot. None of it is stored,
+/// such as a new Git repository, so it would be lost with the folder.
+fn left_behind(root: &Path) -> Vec<String> {
+    let (mut out, mut todo) = (Vec::new(), vec![root.to_path_buf()]);
+    while let Some(dir) = todo.pop() {
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && name != ".DS_Store" {
+                out.push(e.path().strip_prefix(root).unwrap_or(&e.path()).display().to_string());
+            } else if e.file_type().is_ok_and(|t| t.is_dir()) {
+                todo.push(e.path());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// Runs a command in a fresh mount, sends its changes and removes the folder.
 #[allow(clippy::too_many_arguments)]
 fn ephemeral(
@@ -1206,11 +1224,13 @@ fn ephemeral(
     let state = file.load().ok_or_else(|| problem("NotMounted", "The mount state is gone.", "Its file was deleted.", "Mount the slice again"))?;
     let r = push(state)?;
     let mut out = gateway_output(&r);
-    if r.errors.is_empty() && r.conflicts.is_empty() && r.local.is_empty() {
+    let left = left_behind(root);
+    if r.errors.is_empty() && r.conflicts.is_empty() && left.is_empty() {
         // Everything arrived, so nothing is lost with the folder.
         fs::remove_dir_all(root).map_err(|e| io_problem("The folder cannot be removed.", e))?;
         file.remove();
     } else {
+        list(&mut out.text, "local", &left);
         out.text.push_str(&format!("The folder {} was kept, because not everything in it was sent.\n", root.display()));
     }
     if !status.success() {

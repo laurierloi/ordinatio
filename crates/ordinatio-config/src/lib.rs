@@ -9,7 +9,7 @@ pub mod toml;
 
 use ordinatio_core::nfc::nfc_lower;
 use ordinatio_core::*;
-use ordinatio_parser::ignore::is_settings_path;
+use ordinatio_parser::ignore::{as_opened, is_settings_path};
 use ordinatio_parser::yaml::{self, Value};
 use ordinatio_parser::{DomainDefaults, LiteralProperty, PathRule, PrefixMap, glob_match};
 use ordinatio_policy::{LintLevel, TemplateSpec, agent_may_hold, delegate, parse_capability, unusual_for_agent};
@@ -881,7 +881,7 @@ impl Config {
     }
 
     pub fn needs_attestation(&self, path: &str) -> bool {
-        is_settings_path(path) || self.attest_globs.iter().any(|g| glob_match(g, path))
+        is_settings_path(path) || self.attest_globs.iter().any(|g| glob_match(g, path) || glob_match(g, &as_opened(path)))
     }
 
     /// The effective rights of `chain`, from the acting principal to the root.

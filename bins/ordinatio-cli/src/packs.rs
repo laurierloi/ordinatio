@@ -186,8 +186,8 @@ pub fn decide(a: &Args, g: &Global) -> Out {
             let d = s.e.find(&s.ctx, w).map_err(cp)?;
             Ok::<_, crate::Fail>((s.e.text_for(&s.ctx, &d, &d.blob_sha256).map_err(cp)?.0, d))
         };
-        let ((new, p), (old, _)) = (read(what)?, read(target)?);
-        return crate::read_first(a, what, &p.current_version_id, &new, Some(&old));
+        let ((new, p), (old, d)) = (read(what)?, read(target)?);
+        return crate::read_first(a, what, &format!("{}.{}", p.current_version_id, d.current_version_id), &new, Some(&old));
     }
     let r = s.e.accept_into(&s.ctx, what, target, a.get("version"), a.flag("attest-trust")).map_err(cp)?;
     done(format!("Updated {target} from the proposal\n"), r.to_json())

@@ -461,7 +461,12 @@ fn hidden_text_is_found() {
         ("[//]: # (psst)", vec![(Comment, 1)]),
         ("![a](https://x.example/p.png?d=1)", vec![(OutsideImage, 1)]),
         ("<IMG SRC=\"//x.example/p.png\">", vec![(OutsideImage, 1)]),
+        ("x ![a][p]\n\n[p]: https://x.example/p.png", vec![(OutsideImage, 1)]),
+        ("![P  q]\n\n[p Q]:\n  <https://x.example/p.png>", vec![(OutsideImage, 1)]),
+        ("ok\n![b](\nhttps://x.example/p.png)", vec![(OutsideImage, 2)]),
+        ("<img\nsrc='//x.example/p.png'>", vec![(OutsideImage, 1)]),
         ("![a](assets/p.png) and [b](https://x.example)", vec![]),
+        ("![a][p] and [q]\n\n[p]: assets/p.png\n[q]: https://x.example", vec![]),
     ] {
         assert_eq!(kinds(t), want, "{t:?}");
     }

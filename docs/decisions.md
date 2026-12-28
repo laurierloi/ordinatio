@@ -133,14 +133,15 @@ untouched and reported. Headings are recognized in the `#` style only.
 **What Ordinatio enforces**, on the server for everyone, and locally for whoever goes through `ord`:
 
 - **Accepting shows the text first.** `ord promote … --attest-trust` without `--version` only shows it, and prints the command
-  that accepts exactly this version. If the text changes, the person has to look again.
+  that accepts exactly this version. With `--into`, it also names the version of the document that is replaced. If one of them
+  changes, the person has to look again.
 - **Only Markdown can be accepted into another document** (`--into`).
 - **Names that start with a dot are settings.** `.claude/settings.json` can start programs, and so can many others, so
   there is no list of them. A mounted folder never holds such a file from the Scriptorium, whoever stored it, and one that a program
-  makes there stays local: `ord push` names it, and a folder that would be removed is kept. Elsewhere, only a person can store one. Other names that programs follow by themselves, such as
+  makes there stays local: `ord push` names it, and a folder that would be removed is kept. A document that seems to have been moved to such a name is not deleted. Elsewhere, only a person can store one. Other names that programs follow by themselves, such as
   `CLAUDE.md`, belong in `attest_globs`.
 - **`read_only` and `writable`** in `identities/` limit what a principal changes. They belong to the principal and not to
-  the slice, since an agent could mount another slice. Proposals stay possible.
+  the slice, since an agent could mount another slice. A pattern for a file also covers its description. Proposals stay possible.
 - **Trust follows the source.** What an agent derives from a document is trusted no more than that
   document. This relies on `derived_from`: an agent that hides its source is not caught.
 - **Hidden text is shown, not judged.** Invisible characters are refused under `attest_globs`, and marked elsewhere.

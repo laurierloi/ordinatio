@@ -730,7 +730,8 @@ fn promote(raw: &[String], l: &Link) -> Out {
     if a.flag("attest-trust") && a.get("version").is_none() {
         let (d, new) = fetch(l, what, None)?;
         let old = a.get("into").map(|w| fetch(l, w, None)).transpose()?;
-        return crate::read_first(&a, what, &d.current_version_id, &new, old.as_ref().map(|o| &o.1[..]));
+        let version = old.iter().fold(d.current_version_id.clone(), |v, o| format!("{v}.{}", o.0.current_version_id));
+        return crate::read_first(&a, what, &version, &new, old.as_ref().map(|o| &o.1[..]));
     }
     if let Some(into) = a.get("into") {
         let j = c
@@ -983,7 +984,9 @@ fn agent_run(raw: &[String], l: &Link) -> Out {
             own.client()?.post("/v1/runs/finish", &result(if good { "succeeded" } else { "failed" })?).map_err(cp)?;
             let (ok, r) = r?;
             let mut o = gateway_output(&r);
-            if good && !r.local.is_empty() {
+            let left = crate::left_behind(&dir);
+            if good && !left.is_empty() {
+                crate::list(&mut o.text, "local", &left);
                 o.text.push_str(&format!("The folder {} was kept, because not everything in it was sent.\n", dir.display()));
             } else if good && a.get("dir").is_none() {
                 StateFile::new(&own.data, &dir.canonicalize().unwrap_or_else(|_| dir.clone())).remove();

@@ -91,11 +91,11 @@ docker run --rm --name "$id" "${net[@]}" --user "$(id -u):$(id -g)" \
   -v "$work/slice:/work" -w /work ${options[@]+"${options[@]}"} "$image" "$@" || status=$?
 
 # Out here, with the rights that the folder was mounted with.
-if ord push "$work/slice" > "$work/push"; then
-  # Files whose names start with a dot are not stored, so the folder stays for them.
-  grep -q '^local ' "$work/push" || stored=yes
+if ord push "$work/slice"; then
+  # Names that start with a dot are not stored, such as a new Git repository.
+  left=$(find "$work/slice" -mindepth 1 -name '.*' ! -name .DS_Store -prune)
+  if [ -n "$left" ]; then echo "Not stored:" "$left" >&2; else stored=yes; fi
 else
   status=1
 fi
-cat "$work/push"
 exit "$status"

@@ -134,12 +134,22 @@ impl<B: Backend> Engine<B> {
 
     /// Replaces a document's text with that of a proposal, and removes the proposal.
     /// Address, owner and access of the document stay as they are. With `version`, only that
-    /// version of the proposal is accepted.
+    /// version of the proposal is accepted, and with `<proposal>.<document>` it also
+    /// replaces only that version of the document.
     pub fn accept_into(&self, ctx: &CallerContext, proposal: &str, target: &str, version: Option<&str>, attest: bool) -> CpResult<CommitResponse> {
         let _l = self.lock().map_err(store_error)?;
         let (p, d) = (self.find(ctx, proposal)?, self.find(ctx, target)?);
-        if version.is_some_and(|v| v != p.current_version_id) {
-            return Err(stale(Some(&p.current_version_id)));
+        if let Some(v) = version {
+            let both = format!("{}.{}", p.current_version_id, d.current_version_id);
+            // Whoever answers for the text was shown both.
+            if v != both && (attest || v != p.current_version_id) {
+                return Err(ControlPlaneError::conflict(ErrorPayload::new(
+                    "VersionConflict",
+                    "Nothing was accepted, because the proposal or the document is not the one that was shown.",
+                    "One of them changed since, or `--version` names only one of them.",
+                    format!("Read them again: ord promote {} --into {}{}", p.uri, d.uri, if attest { " --attest-trust" } else { "" }),
+                )));
+            }
         }
         if !self.cfg.is_proposal_path(&p.path) {
             return Err(unprocessable(
