@@ -69,6 +69,7 @@ Asking and approving
   ord request \"<why>\" [--domain <domain>] -- action <name> [<argument>...]
   ord approve [<request>]                     What waits for you, or one request with its text
   ord approve <request> --version <id>        Run exactly that, once, with your rights
+              [--note \"<how you decided>\"]      Kept with the decision
   ord action [<name> [<argument>...]]         Start a process that scriptorium.toml names
 Sharing your own documents
   ord share <uri|path> [--with <person|group:name>]... [--write]

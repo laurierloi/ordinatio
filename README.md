@@ -86,6 +86,9 @@ The same works for any program of yours, such as a release: name it under `[[act
 If you share a folder between computers without a server, let it finish syncing before you approve: until then, another
 computer does not know that a request is closed. Those are the two things that an agent can ask for so far. Sharing, restoring and deleting for good are still yours to start.
 
+You can also let an agent go through them with you in a chat, with the skill `approving-requests` of the starter pack. It then has your
+rights, so read [what that means](docs/decisions.md#work-of-agents) first.
+
 To give an agent texts that you do not trust, put it in a container. It then has its folder, and
 reaches only the hosts that you name:
 

@@ -480,7 +480,7 @@ impl<B: Backend> Engine<B> {
 
     /// Closes a request as approved and returns its command, for the person's program to run.
     /// `version` is what the person read. Only a person can approve, and only once.
-    pub fn approve(&self, ctx: &CallerContext, what: &str, version: &str) -> CpResult<RequestView> {
+    pub fn approve(&self, ctx: &CallerContext, what: &str, version: &str, note: Option<&str>) -> CpResult<RequestView> {
         if ctx.kind != PrincipalKind::Human || !ctx.act_chain.is_empty() {
             return Err(denied(&Denial::HumanRequired));
         }
@@ -503,7 +503,7 @@ impl<B: Backend> Engine<B> {
         target.tier = Tier::Canonical;
         authorize(ctx, &target, &grants, Action::Promote, self.now()).map_err(|e| denied(&e))?;
         // The decision and the request itself stay in the history, and the command keeps its own record.
-        self.close(ctx, &d, Decision::Accepted, None)?;
+        self.close(ctx, &d, Decision::Accepted, note)?;
         Ok(v)
     }
 }

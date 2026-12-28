@@ -152,6 +152,11 @@ untouched and reported. Headings are recognized in the `#` style only.
   - *Actions:* the program gets exactly the words shown, its folder, and only the variables under `env`. What it reads by itself is
     not part of the approval. On a team server, it runs on the computer of the person, with `--config <folder>`.
   - *Nothing is approved without a person.* Each request has a `risk`, `low` or `high`, which only helps to choose what to read first.
+  - *A helper can carry it out.* With the skill `approving-requests`, an agent goes through the requests with a person in a chat, and
+    approves after their yes. It does that with the sign-in of the person, so `ord` cannot tell whether there was a yes: a misled helper
+    could approve, or do anything else that the person may do. Give it no other work, and no texts but the requests. What it notes
+    with `--note` is kept with the decision, but it is the helper's own account. An agent's own sign-in still
+    cannot approve.
 - **Accepting shows the text first.** `ord promote … --attest-trust` without `--version` only shows it, and prints the command
   that accepts exactly this version. With `--into`, it also names the version of the document that is replaced. If one of them
   changes, the person has to look again.

@@ -133,7 +133,8 @@ fn a_person_approves_what_an_agent_asks_for() {
     // Neither the agent nor a wrong version gets it through.
     l.no(&["approve", &r, "--version", &version, "--as", "agent:helper"], "");
     l.no(&["approve", &r, "--version", "01JGY8X9K2M4N5P6Q7R8S9T0V1"], "not what was shown");
-    let t = l.ok(&["approve", &r, "--version", &version]);
+    let t = l.ok(&["approve", &r, "--version", &version, "--note", "Carried out by helper. They wrote: yes"]);
+    assert!(l.read("sync/.ordinatio/journal/pc.jsonl").contains("Carried out by helper. They wrote: yes"));
     assert!(t.contains("Approved: ord promote") && t.contains("Promoted to"), "{t}");
     assert!(l.read("sync/files/work/rules/brief.md").contains("source_trust: human_authored"));
     // Once only.

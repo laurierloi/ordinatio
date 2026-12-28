@@ -21,7 +21,7 @@ pub trait Requests {
     fn ask(&self, command: &[String], why: &str, domain: Option<&str>) -> Result<(String, RequestView), Fail>;
     fn all(&self) -> Result<Vec<RequestView>, Fail>;
     fn one(&self, what: &str) -> Result<RequestView, Fail>;
-    fn approve(&self, what: &str, version: &str) -> Result<RequestView, Fail>;
+    fn approve(&self, what: &str, version: &str, note: Option<&str>) -> Result<RequestView, Fail>;
 }
 
 impl Requests for crate::Session {
@@ -38,8 +38,8 @@ impl Requests for crate::Session {
     fn one(&self, what: &str) -> Result<RequestView, Fail> {
         self.e.request_view(&self.ctx, what).map_err(cp)
     }
-    fn approve(&self, what: &str, version: &str) -> Result<RequestView, Fail> {
-        self.e.approve(&self.ctx, what, version).map_err(cp)
+    fn approve(&self, what: &str, version: &str, note: Option<&str>) -> Result<RequestView, Fail> {
+        self.e.approve(&self.ctx, what, version, note).map_err(cp)
     }
 }
 
@@ -90,7 +90,7 @@ fn read(at: &dyn Requests, what: &str) -> Result<RequestView, Fail> {
 }
 
 pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
-    let a = Args::parse(raw, &["version", "config"], &[])?;
+    let a = Args::parse(raw, &["version", "config", "note"], &[])?;
     a.at_most(1)?;
     let Some(what) = a.positional.first() else {
         let all = at.all()?;
@@ -137,7 +137,7 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
         }
         None => None,
     };
-    at.approve(what, version)?;
+    at.approve(what, version, a.get("note"))?;
     // The request is closed by now, so that it cannot run twice.
     let r = match &ready {
         Some(p) => p.start(&v.command[2..], g.json),
@@ -274,7 +274,7 @@ mod tests {
         fn one(&self, _: &str) -> Result<RequestView, Fail> {
             Ok(self.one.clone())
         }
-        fn approve(&self, _: &str, _: &str) -> Result<RequestView, Fail> {
+        fn approve(&self, _: &str, _: &str, _: Option<&str>) -> Result<RequestView, Fail> {
             Ok(self.then.clone())
         }
     }

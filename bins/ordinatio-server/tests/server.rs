@@ -441,11 +441,15 @@ fn requests_tell_nobody_more() {
     let v = me.get("/v1/requests", &[("what", &uri)]).unwrap();
     assert!(text(&v, "replaces").contains("guarded words") && *v.get("problem").unwrap() == Json::Null, "{v}");
     let approve = |c: &HttpControlPlaneClient, v: &Json| {
-        c.post("/v1/requests/approve", &obj(vec![("what", s(&uri)), ("version", v.get("version_id").cloned().unwrap_or(Json::Null))]))
+        c.post(
+            "/v1/requests/approve",
+            &obj(vec![("what", s(&uri)), ("version", v.get("version_id").cloned().unwrap_or(Json::Null)), ("note", s("They said yes"))]),
+        )
     };
     assert_eq!(status(approve(&helper, &v)), 403);
     assert!(approve(&guest, &v).is_err());
     let done = approve(&me, &v).unwrap();
+    assert!(w.sql("SELECT reason FROM proposal_feedback").contains("They said yes"));
     // What comes back names both versions, so it replaces exactly what was shown.
     let both = format!("{}.{}", text(&new, "version_id"), text(&old, "version_id"));
     assert!(done.get("command").unwrap().to_string().contains(&both), "{done}");
