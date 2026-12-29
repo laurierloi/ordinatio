@@ -253,12 +253,12 @@ fn rejected_ideas_do_not_come_back() {
 }
 
 /// A skill of the pack `base`, customized here, and then taken over from the pack again.
-fn accepted(change: &str) -> Lab {
+fn accepted(from: &str, to: &str) -> Lab {
     let l = Lab::ready();
     let ours = format!("{LOCAL}/how-to-use-templates.md");
     l.edit(&ours, "## Steps", "## Steps\n\nOUR WAY");
-    if !change.is_empty() {
-        l.edit(&ours, "visibility: shared", change);
+    if !from.is_empty() {
+        l.edit(&ours, from, to);
     }
     l.ok(&["sync"]);
     upstream(&l, "## Steps", "## Steps\n\nFIRST");
@@ -275,7 +275,7 @@ fn upstream(l: &Lab, a: &str, b: &str) {
 
 #[test]
 fn an_accepted_update_follows_the_pack_again() {
-    let l = accepted("");
+    let l = accepted("", "");
     let ours = format!("{LOCAL}/how-to-use-templates.md");
     upstream(&l, "FIRST", "SECOND");
     assert_eq!(l.ok(&["apply"]), "updated   team/skills/how-to-use-templates.md\n");
@@ -289,11 +289,46 @@ fn an_accepted_update_follows_the_pack_again() {
 
 #[test]
 fn an_accepted_update_keeps_its_own_access() {
-    let l = accepted("visibility: private");
-    upstream(&l, "FIRST", "SECOND");
-    let t = l.ok(&["apply"]);
-    let now = l.read(&format!("{LOCAL}/how-to-use-templates.md"));
-    assert!(t.starts_with("proposed") && now.contains("visibility: private") && !now.contains("SECOND"), "{t}\n{now}");
+    for (packs, own) in
+        [("visibility: shared", "visibility: private"), ("model_policy: local_only", "model_policy: none"), ("type: skill", "type: skill\nno_dream: true")]
+    {
+        let l = accepted(packs, own);
+        upstream(&l, "FIRST", "SECOND");
+        let t = l.ok(&["apply"]);
+        let now = l.read(&format!("{LOCAL}/how-to-use-templates.md"));
+        let kept = own.lines().all(|x| now.contains(x));
+        assert!(t.starts_with("proposed") && kept && !now.contains("SECOND"), "{own}\n{t}\n{now}");
+    }
+}
+
+#[test]
+fn a_pack_can_limit_who_reads_an_accepted_text() {
+    let l = Lab::ready();
+    let ours = format!("{LOCAL}/how-to-use-templates.md");
+    l.edit(&ours, "## Steps", "## Steps\n\nOUR WAY");
+    l.ok(&["sync"]);
+    upstream(&l, "name: how", "no_dream: true\nmodel_policy: none\nname: how");
+    l.ok(&["apply"]);
+    l.ok(&["promote", "team/inbox/proposals/pack-updates/base/skills/how-to-use-templates.md", "--into", "team/skills/how-to-use-templates.md"]);
+    let now = l.read(&ours);
+    assert!(now.contains("no_dream: true") && now.contains("model_policy: none"), "{now}");
+}
+
+#[test]
+fn a_rejected_update_does_not_stop_the_other_offers() {
+    let l = Lab::ready();
+    l.edit(&format!("{LOCAL}/how-to-use-templates.md"), "## Steps", "## Steps\n\nOUR WAY");
+    l.ok(&["sync"]);
+    upstream(&l, "## Steps", "## Steps\n\nFIRST");
+    l.ok(&["apply"]);
+    l.ok(&["promote", "team/inbox/proposals/pack-updates/base/skills/how-to-use-templates.md", "--reject", "ours is better"]);
+    upstream(&l, "Use when testing.", "Use when trying.");
+    // An agent has to wait before it proposes the same text again. A person does not.
+    let (_, t) = l.ord(&["apply", "--dry-run", "--as", "agent:helper"]);
+    assert!(!t.contains("how-to-use-templates"), "{t}");
+    let (_, t) = l.ord(&["apply", "--as", "agent:helper"]);
+    assert!(!t.contains("rejected before"), "{t}");
+    assert!(l.ok(&["apply"]).contains("how-to-use-templates"));
 }
 
 #[test]

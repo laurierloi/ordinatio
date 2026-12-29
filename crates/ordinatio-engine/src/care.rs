@@ -55,13 +55,18 @@ impl<B: Backend> Engine<B> {
         Ok(String::from_utf8_lossy(&b).into_owned())
     }
 
-    pub(crate) fn refuse_rejected(&self, ctx: &CallerContext, text: &[u8]) -> CpResult<()> {
+    /// Why and until when an agent may not propose this text.
+    fn rejected(&self, ctx: &CallerContext, text: &str) -> CpResult<Option<(String, Timestamp)>> {
         // A person may change their mind; an agent has to wait.
         if ctx.kind == PrincipalKind::Human && ctx.act_chain.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
+        self.store.rejection(ctx, &fingerprint(text), self.now()).map_err(store_error)
+    }
+
+    pub(crate) fn refuse_rejected(&self, ctx: &CallerContext, text: &[u8]) -> CpResult<()> {
         let Ok(t) = std::str::from_utf8(text) else { return Ok(()) };
-        match self.store.rejection(ctx, &fingerprint(t), self.now()).map_err(store_error)? {
+        match self.rejected(ctx, t)? {
             Some((why, until)) => Err(unprocessable(
                 "AlreadyRejected",
                 "This proposal was not saved, because the same one was rejected before.",
@@ -133,8 +138,15 @@ impl<B: Backend> Engine<B> {
         let text = merge_text(&old, &new, |k| IDENTITY.contains(&k) || k == "type");
         // The text is now the proposal's, so the document is no more trusted than that.
         let trust = if attest { SourceTrust::HumanAuthored } else { SourceTrust::combine([d.source_trust, p.source_trust]) };
-        set_fields(text.as_bytes(), &[("derived_from", None), ("replaces", None), ("source_trust", Some(trust.to_string()))])
-            .map_err(|e| ControlPlaneError::unprocessable(e.payload(&d.path)))
+        // Accepting a text never opens it to more models, or to dreaming agents.
+        let changes = [
+            ("derived_from", None),
+            ("replaces", None),
+            ("source_trust", Some(trust.to_string())),
+            ("model_policy", Some(d.model_policy.min(p.model_policy).to_string())),
+            ("no_dream", (d.no_dream || p.no_dream).then(|| "true".to_owned())),
+        ];
+        set_fields(text.as_bytes(), &changes).map_err(|e| ControlPlaneError::unprocessable(e.payload(&d.path)))
     }
 
     /// Whether the text of a proposal may go into a document, whatever it says.
@@ -238,7 +250,12 @@ impl<B: Backend> Engine<B> {
     fn offer(&self, ctx: &CallerContext, domain: &str, path: &str, text: &[u8], dry_run: bool) -> CpResult<bool> {
         let key = nfc::nfc_lower(path);
         let text_of = |t: &str| (fingerprint(t), content_fields(t));
-        let new = text_of(&String::from_utf8_lossy(text));
+        let offered = String::from_utf8_lossy(text);
+        // Saving it would be refused, and the other offers would be left out.
+        if self.rejected(ctx, &offered)?.is_some() {
+            return Ok(false);
+        }
+        let new = text_of(&offered);
         // The same offer, accepted or turned down earlier, is not made again.
         for d in self.store.documents(ctx).map_err(store_error)? {
             if d.domain == domain && d.path == key {
