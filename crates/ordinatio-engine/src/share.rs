@@ -166,10 +166,27 @@ impl<B: Backend> Engine<B> {
 
     /// Adds a version that changes only who may see the document. Its text was checked
     /// when it was stored, so nothing in it can stand in the way of a revocation.
-    fn set_access(&self, ctx: &CallerContext, d: &Document, about: Option<Document>, shares: Vec<Share>) -> CpResult<()> {
-        let (visibility, grants) = Share::effect(&shares);
-        let ts = self.next_ts().map_err(store_error)?;
-        self.write_access(ctx, d, about, visibility, grants, shares, ts, ts).map_err(store_error)
+    ///
+    /// A description says as much about a file as the file itself, so it is never the more open
+    /// one, also if the second write fails: `wider` stores the file first. The next try then
+    /// finds that the two differ and finishes.
+    fn set_access(&self, ctx: &CallerContext, d: &Document, about: Option<&Document>, wider: bool, shares: &[Share]) -> CpResult<()> {
+        let (visibility, grants) = Share::effect(shares);
+        let decided = self.next_ts().map_err(store_error)?;
+        let order = if wider { [Some(d), about] } else { [about, Some(d)] };
+        for x in order.into_iter().flatten() {
+            let ts = self.next_ts().map_err(store_error)?;
+            self.write_access(ctx, x, None, visibility, grants.clone(), shares.to_vec(), decided, ts.max(decided)).map_err(store_error)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the description of a file can be seen by the same people as the file.
+    fn in_line(&self, ctx: &CallerContext, about: Option<&Document>, shares: &[Share]) -> CpResult<bool> {
+        let Some(s) = about else { return Ok(true) };
+        let (visibility, grants) = Share::effect(shares);
+        let now = self.store.grants(ctx, &s.uri).map_err(store_error)?;
+        Ok(s.visibility == visibility && now.len() == grants.len() && now.iter().all(|g| grants.contains(g)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -184,7 +201,6 @@ impl<B: Backend> Engine<B> {
         decided: Timestamp,
         ts: Timestamp,
     ) -> StoreResult<()> {
-        // A description says as much about a file as the file itself.
         let mut ts = ts;
         if let Some(s) = about {
             self.write_access(ctx, &s, None, visibility, grants.clone(), shares.clone(), decided, ts)?;
@@ -394,24 +410,26 @@ impl<B: Backend> Engine<B> {
         let mut shares = self.shares_now(ctx, d).map_err(store_error)?;
         let recorded = self.store.share_state(ctx, &d.uri).map_err(store_error)?;
         let at = self.now();
+        let mut wider = can_write;
         for g in with.iter().filter(|g| g.with != ShareWith::Principal || g.id != d.owner_id) {
             let same = |s: &&mut Share| s.with == g.with && s.id == g.id && s.via == via;
             match shares.iter_mut().find(same) {
                 Some(s) if s.can_write == can_write => {}
                 Some(s) => (s.can_write, s.shared_by, s.shared_at) = (can_write, ctx.principal_id.clone(), at),
                 None => {
+                    wider = true;
                     shares.push(Share { with: g.with, id: g.id.clone(), can_write, via: via.to_owned(), shared_by: ctx.principal_id.clone(), shared_at: at })
                 }
             }
         }
-        if shares == recorded || shares.is_empty() {
+        if shares.is_empty() || shares == recorded && self.in_line(ctx, about.as_ref(), &shares)? {
             r.unchanged.push(shown(d));
             return Ok(());
         }
         let (visibility, grants) = Share::effect(&shares);
         self.warn_unreachable(d, visibility, &grants, with, r);
         r.changed.push(item(d, visibility, &shares));
-        if apply { self.set_access(ctx, d, about, shares) } else { Ok(()) }
+        if apply { self.set_access(ctx, d, about.as_ref(), wider, &shares) } else { Ok(()) }
     }
 
     /// Sharing lifts one barrier. Others may remain, such as a missing domain.
@@ -500,12 +518,13 @@ impl<B: Backend> Engine<B> {
             let mut left = self.shares_now(ctx, d).map_err(store_error)?;
             let n = left.len();
             left.retain(|s| !named(s));
-            if left.len() == n && (d.visibility == Visibility::Private || !with.is_empty()) {
+            let about = self.description_of(ctx, d).map_err(store_error)?;
+            if left.len() == n && self.in_line(ctx, about.as_ref(), &left)? && (d.visibility == Visibility::Private || !with.is_empty()) {
                 r.unchanged.push(shown(d));
             } else {
                 r.changed.push(item(d, Share::effect(&left).0, &left));
                 if apply {
-                    self.set_access(ctx, d, self.description_of(ctx, d).map_err(store_error)?, left)?;
+                    self.set_access(ctx, d, about.as_ref(), false, &left)?;
                 }
             }
         }
@@ -527,7 +546,7 @@ impl<B: Backend> Engine<B> {
             }
             r.changed.push(i);
             if apply {
-                self.set_access(ctx, d, self.description_of(ctx, d).map_err(store_error)?, left)?;
+                self.set_access(ctx, d, self.description_of(ctx, d).map_err(store_error)?.as_ref(), false, &left)?;
             }
         }
         Ok(r)

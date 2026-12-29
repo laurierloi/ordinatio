@@ -335,3 +335,48 @@ fn care_of_a_team_database() {
     l.e.reject(&l.ctx(&me), &r.uri.to_string(), "too vague").unwrap();
     assert_eq!(l.save(&helper, "work/inbox/proposals/again.md", p, None).unwrap_err().error.code, "AlreadyRejected");
 }
+
+/// INV-07: a file and its description are stored one after the other. If the second write fails,
+/// the description is not the one that others can see, and the next try finishes.
+#[test]
+fn a_share_that_fails_half_way_opens_nothing() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let Some(mut l) = Lab::new("halfway") else { return };
+    let writes = std::sync::Arc::new(AtomicI64::new(i64::MAX));
+    let left = writes.clone();
+    l.e.hook =
+        Box::new(move |s| if s == Step::Checked && left.fetch_sub(1, Ordering::Relaxed) <= 0 { Err(StoreError::Conflict { current: None }) } else { Ok(()) });
+    let (me, helper) = (["user:me"], ["agent:helper", "user:me"]);
+    let (pic, meta) = ("work/assets/a.png", "work/assets/a.png.meta.yaml");
+    l.save(&me, pic, "pixels", None).unwrap();
+    l.save(&me, meta, "visibility: private\ntitle: The party\n", None).unwrap();
+    let seen = |what: &str| l.e.find(&l.ctx(&helper), what).is_ok();
+    let with = [l.e.grantee("agent:helper").unwrap()];
+    let share = || l.e.share(&l.ctx(&me), pic, &with, false, false, true);
+    let unshare = || l.e.unshare(&l.ctx(&me), pic, &[], false, true);
+    for allowed in [0, 1] {
+        writes.store(allowed, Ordering::Relaxed);
+        assert_eq!(share().unwrap_err().status, 409);
+        assert!(!seen(meta), "after {allowed} writes");
+    }
+    writes.store(i64::MAX, Ordering::Relaxed);
+    assert_eq!(share().unwrap().changed.len(), 1);
+    assert!(seen(pic) && seen(meta));
+    assert!(share().unwrap().changed.is_empty(), "now there is nothing left to do");
+
+    writes.store(1, Ordering::Relaxed);
+    assert_eq!(unshare().unwrap_err().status, 409);
+    assert!(!seen(meta));
+    writes.store(i64::MAX, Ordering::Relaxed);
+    assert_eq!(unshare().unwrap().changed.len(), 1);
+    assert!(!seen(pic) && !seen(meta));
+    assert!(unshare().unwrap().changed.is_empty());
+
+    // What an earlier version left open like this is closed too.
+    let info = format!("{} dbname=ordtest_halfway_{}", std::env::var("ORD_TEST_PG").unwrap(), std::process::id());
+    let sql = format!("UPDATE documents SET visibility = 'shared' WHERE path = '{}'", meta.split_once('/').unwrap().1);
+    assert!(Command::new("psql").args([&info, "-qc", &sql]).status().unwrap().success());
+    assert!(seen(meta) && !seen(pic));
+    assert_eq!(unshare().unwrap().changed.len(), 1);
+    assert!(!seen(meta));
+}
