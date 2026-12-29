@@ -84,7 +84,14 @@ The same works for any program of yours, such as a release: name it under `[[act
     risk = "high"
 
 If you share a folder between computers without a server, let it finish syncing before you approve: until then, another
-computer does not know that a request is closed. Those are the two things that an agent can ask for so far. Sharing, restoring and deleting for good are still yours to start.
+computer does not know that a request is closed.
+
+An agent can also ask to bring a document back, to share it or stop sharing it, and, on a team server, to erase it for good. You see
+the text, and who can read it before and after:
+
+    ord request "It was deleted by mistake" -- restore work/rules/naming.md     # or an older text, with --version <id>
+    ord request "Ana needs the plan" -- share work/plan.md --with user:ana      # add --write to let them edit
+    ord request "It names a customer" -- purge work/plan.md
 
 `ord log <request>` tells the agent what you decided, and why. You can also let one agent go through the requests with you in a chat, and
 approve after your yes: give it [this skill](deploy/helper/SKILL.md). It then has your rights, so read

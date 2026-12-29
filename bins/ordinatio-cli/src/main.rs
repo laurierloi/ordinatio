@@ -66,6 +66,8 @@ Every day
   ord digest [--all] [--format md|json]       What needs your attention
 Asking and approving
   ord request \"<why>\" -- promote <proposal> ...  Ask a person to accept a proposal
+  ord request \"<why>\" -- restore|share|unshare|purge <uri|path> ...
+                                              Or to bring back, share or erase one document
   ord request \"<why>\" [--domain <domain>] -- action <name> [<argument>...]
   ord approve [<request>]                     What waits for you, or one request with its text
               [--cloud]                       Leave out what no model in the cloud may read
@@ -224,7 +226,7 @@ fn main() -> ExitCode {
 
 /// An agent that may not do something can ask for it instead of giving up.
 fn suggest_request(mut e: Fail, a: &[String]) -> Fail {
-    if a.first().is_some_and(|c| REQUESTABLE.contains(&c.as_str())) && ["Forbidden", "PersonNeeded"].contains(&e.code.as_str()) {
+    if a.first().is_some_and(|c| REQUESTABLE.contains(&c.as_str())) && ["Forbidden", "NotYours", "PersonNeeded"].contains(&e.code.as_str()) {
         e.fix_command = format!("Ask a person: ord request \"<why>\" -- {}", command_line(a).trim_start_matches("ord "));
     }
     e
@@ -329,12 +331,7 @@ fn run(a: &[String], g: &Global) -> Out {
         });
     }
     if cmd == "purge" {
-        return Err(problem(
-            "NotErasable",
-            "A synced folder cannot erase a document for good.",
-            "Google Drive, Dropbox and other machines keep old copies that no program here can reach.",
-            "Delete the file, empty the trash and the version history of your sync service, and change any password that was in it",
-        ));
+        return Err(ordinatio_engine::not_erasable().boxed());
     }
     let server_only = ["login", "logout", "whoami", "token", "run"];
     if server_only.contains(&cmd.as_str()) && !(cfg!(feature = "remote") && cmd == "login") {
@@ -1044,7 +1041,7 @@ fn share_output(r: &ShareReport, verb: &str, preview: bool) -> Output {
 }
 
 fn share(raw: &[String], g: &Global) -> Out {
-    let a = Args::parse(raw, &["with"], &["write", "recursive", "yes", "dry-run"])?;
+    let a = Args::parse(raw, &["with", "version"], &["write", "recursive", "yes", "dry-run"])?;
     a.at_most(1)?;
     let s = g.open()?;
     let what = a.need(0, "uri|path|folder")?;
@@ -1052,7 +1049,7 @@ fn share(raw: &[String], g: &Global) -> Out {
     // A link can lead further than expected, so a recursive share is shown first.
     let recursive = a.flag("recursive");
     let apply = !a.flag("dry-run") && (!recursive || a.flag("yes"));
-    let r = s.e.share(&s.ctx, what, &with, a.flag("write"), recursive, apply).map_err(cp)?;
+    let r = s.e.share_version(&s.ctx, what, &with, a.flag("write"), recursive, apply, a.get("version")).map_err(cp)?;
     let mut o = share_output(&r, if apply { "shared" } else { "would share" }, !apply);
     match r.changed.as_slice() {
         [] => {}
@@ -1065,13 +1062,13 @@ fn share(raw: &[String], g: &Global) -> Out {
 }
 
 fn unshare(raw: &[String], g: &Global) -> Out {
-    let a = Args::parse(raw, &["with"], &["recursive", "dry-run"])?;
+    let a = Args::parse(raw, &["with", "version"], &["recursive", "dry-run"])?;
     a.at_most(1)?;
     let s = g.open()?;
     let what = a.need(0, "uri|path|folder")?;
     let with = a.all("with").into_iter().map(|w| s.e.grantee(w)).collect::<Result<Vec<_>, _>>().map_err(cp)?;
     let apply = !a.flag("dry-run");
-    let r = s.e.unshare(&s.ctx, what, &with, a.flag("recursive"), apply).map_err(cp)?;
+    let r = s.e.unshare_version(&s.ctx, what, &with, a.flag("recursive"), apply, a.get("version")).map_err(cp)?;
     Ok(unshare_output(&r, what, apply))
 }
 

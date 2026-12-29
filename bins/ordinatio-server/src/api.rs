@@ -388,7 +388,10 @@ impl App {
             // The person who decides sees all of it. Here, only what it is about matters.
             ("POST", "/v1/requests") => match Fields(j).list("command").as_slice() {
                 command if command.len() < 2 => Err(hidden("The document")),
-                command => ordinatio_engine::documents_of(command).into_iter().try_for_each(own),
+                // It can be about a document that was deleted.
+                command => {
+                    ordinatio_engine::documents_of(command).into_iter().try_for_each(|x| if f.matches(&e.sought(ctx, x)?) { Ok(()) } else { Err(hidden(x)) })
+                }
             },
             ("POST", "/v1/documents/promote") => {
                 let q: PromoteRequest = decode(j)?;
@@ -529,7 +532,7 @@ impl App {
                 let r = e.check(ctx, f.need("domain")?, f.need("path")?, &b.0, f.opt("tier").and_then(Tier::parse));
                 obj(vec![("errors", r.errors.to_json()), ("warnings", r.warnings.to_json())])
             }
-            ("POST", "/v1/documents/purge") => obj(vec![("purged", e.purge(ctx, what()?)?.to_json())]),
+            ("POST", "/v1/documents/purge") => obj(vec![("purged", e.purge(ctx, what()?, f.opt("version"))?.to_json())]),
             ("POST", "/v1/documents/export-seed") => {
                 let (p, t) = e.export_seed(ctx, what()?)?;
                 obj(vec![("path", s(&p)), ("text", s(&t))])
@@ -557,7 +560,7 @@ impl App {
                     link = Some(t);
                 }
                 let apply = f.flag("apply");
-                let r = e.share(ctx, what()?, &with, f.flag("write"), f.flag("recursive"), apply)?;
+                let r = e.share_version(ctx, what()?, &with, f.flag("write"), f.flag("recursive"), apply, f.opt("version"))?;
                 if apply && !r.changed.is_empty() {
                     self.shared(c, &r, "share", what()?)?;
                 }
@@ -567,7 +570,7 @@ impl App {
             ("POST", "/v1/unshare") => {
                 let with: Vec<Grantee> = f.list("with").iter().map(|w| e.grantee(w)).collect::<CpResult<_>>()?;
                 let apply = f.flag("apply");
-                let r = e.unshare(ctx, what()?, &with, f.flag("recursive"), apply)?;
+                let r = e.unshare_version(ctx, what()?, &with, f.flag("recursive"), apply, f.opt("version"))?;
                 if apply && !r.changed.is_empty() {
                     self.shared(c, &r, "unshare", what()?)?;
                 }

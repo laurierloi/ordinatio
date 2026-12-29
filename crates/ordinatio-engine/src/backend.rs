@@ -27,6 +27,8 @@ pub trait Backend: Send + Sync + Sized + 'static {
     type Blobs: BlobStore;
     /// Held while one change is checked and written.
     type Guard;
+    /// Whether it can erase a document for good. A folder that others keep copies of cannot.
+    const ERASES: bool;
 
     fn guard(&self) -> StoreResult<Self::Guard>;
     /// Names the source of a record.
@@ -52,6 +54,7 @@ impl Backend for Local {
     type Store = SqliteStore;
     type Blobs = LocalBlobs;
     type Guard = fs::File;
+    const ERASES: bool = false;
 
     /// Serializes writers across processes, for example `ord sync --watch` and a command.
     fn guard(&self) -> StoreResult<fs::File> {

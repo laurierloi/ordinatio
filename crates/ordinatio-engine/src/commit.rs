@@ -28,6 +28,8 @@ pub struct SaveOptions {
     pub disk_sha: Option<String>,
     /// The identifier for a new document, when the caller had to know it before.
     pub minted: Option<Ulid>,
+    /// Check everything and say what would be stored, but store nothing.
+    pub(crate) rehearse: bool,
 }
 
 pub(crate) struct Promotion {
@@ -468,6 +470,19 @@ impl<B: Backend> Engine<B> {
             });
         }
 
+        if opts.rehearse {
+            return Ok(Saved {
+                changed: true,
+                response: CommitResponse {
+                    seq: 0,
+                    uri: rec.uri,
+                    version_id: rec.version_id,
+                    blob_sha256: rec.sha256,
+                    normalized_base64: Some(base64::Bytes(normalized)),
+                    warnings,
+                },
+            });
+        }
         if let Some((d, r)) = &subject {
             let b = self.blobs.get(&d.blob_sha256).and_then(|b| b.ok_or(StoreError::NotFound)).map_err(store_error)?;
             self.write(ctx, r, None, &b, Some(d), false, None).map_err(store_error)?;

@@ -22,6 +22,7 @@ mod sync;
 mod team;
 mod transfer;
 mod views;
+mod wish;
 
 pub use backend::{Backend, Change, Local};
 pub use care::{Digest, DigestItem, DigestSection, MigrationReport, PackReport};
@@ -38,6 +39,7 @@ pub use sync::SyncReport;
 #[cfg(feature = "postgres")]
 pub use team::{Team, TeamEngine, Unused, desired_identities};
 pub use transfer::{Bundle, BundleEntry, BundleFile, BundleManifest, ExportReport, ImportReport, Selection, parse_manifest};
+pub use wish::not_erasable;
 
 use ordinatio_config::Config;
 use ordinatio_core::*;

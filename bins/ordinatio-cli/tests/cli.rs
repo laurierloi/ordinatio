@@ -257,7 +257,7 @@ fn sharing_from_the_command_line() {
     l.ok(&["push", "m"]);
     assert!(l.exists("m/note.md") && !l.exists("m/deep/b.md"));
     let r = l.ord(&["share", "work/note.md", "--as", "agent:helper"]);
-    assert!(r.code != 0 && r.err.contains("Agents cannot share"), "{}{}", r.out, r.err);
+    assert!(r.code != 0 && r.err.contains("ord request \"<why>\" -- share"), "{}{}", r.out, r.err);
 
     // Following links shows what would happen first.
     let t = l.ok(&["share", "work/note.md", "--recursive", "--with", "agent:helper"]);

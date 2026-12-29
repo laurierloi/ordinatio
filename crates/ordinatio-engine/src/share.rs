@@ -80,6 +80,22 @@ fn shown(d: &Document) -> String {
     format!("{}/{}", d.domain, d.display_path.as_deref().unwrap_or(&d.path))
 }
 
+pub(crate) fn readers_of(d: &Document, visibility: Visibility, who: &[String]) -> String {
+    match visibility {
+        _ if !who.is_empty() => who.join(", "),
+        Visibility::Shared => "everyone".into(),
+        _ if d.owner_agents_allowed => format!("{} and their own agents", d.owner_id),
+        _ => format!("nobody but {}", d.owner_id),
+    }
+}
+
+fn newest(version: Option<&str>, docs: &[Document]) -> CpResult<()> {
+    match docs.iter().find(|d| version.is_some_and(|v| v != d.current_version_id)) {
+        Some(d) => Err(stale(Some(&d.current_version_id))),
+        None => Ok(()),
+    }
+}
+
 fn not_yours(d: &Document, e: &Denial) -> ErrorPayload {
     let fix = if *e == Denial::HumanRequired { "Agents cannot share. Ask the owner to do it" } else { "Ask the owner to share it" };
     ErrorPayload::new("NotYours", format!("`{}` was not changed.", shown(d)), format!("It belongs to `{}`, who decides who sees it.", d.owner_id), fix)
@@ -115,13 +131,7 @@ impl<B: Backend> Engine<B> {
 
     /// Who can read a document now, in words.
     pub(crate) fn readers(&self, ctx: &CallerContext, d: &Document) -> StoreResult<String> {
-        let who = Share::labels(&self.shares_now(ctx, d)?);
-        Ok(match d.visibility {
-            _ if !who.is_empty() => who.join(", "),
-            Visibility::Shared => "everyone".into(),
-            _ if d.owner_agents_allowed => format!("{} and their own agents", d.owner_id),
-            _ => format!("nobody but {}", d.owner_id),
-        })
+        Ok(readers_of(d, d.visibility, &Share::labels(&self.shares_now(ctx, d)?)))
     }
 
     /// The shares of a document. Visibility and grants from before shares were recorded
@@ -274,7 +284,36 @@ impl<B: Backend> Engine<B> {
     /// Shares a document, or with `recursive` everything it links to or a whole folder.
     /// Without `apply`, only reports what would happen.
     pub fn share(&self, ctx: &CallerContext, what: &str, with: &[Grantee], can_write: bool, recursive: bool, apply: bool) -> CpResult<ShareReport> {
+        self.share_version(ctx, what, with, can_write, recursive, apply, None)
+    }
+
+    /// Shares only what has not changed since `version`, which is the newest one of each document.
+    #[allow(clippy::too_many_arguments)]
+    pub fn share_version(
+        &self,
+        ctx: &CallerContext,
+        what: &str,
+        with: &[Grantee],
+        can_write: bool,
+        recursive: bool,
+        apply: bool,
+        version: Option<&str>,
+    ) -> CpResult<ShareReport> {
         let _l = self.lock().map_err(store_error)?;
+        self.share_locked(ctx, what, with, can_write, recursive, apply, version)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn share_locked(
+        &self,
+        ctx: &CallerContext,
+        what: &str,
+        with: &[Grantee],
+        can_write: bool,
+        recursive: bool,
+        apply: bool,
+        version: Option<&str>,
+    ) -> CpResult<ShareReport> {
         let everyone = [Grantee { with: ShareWith::Everyone, id: "*".into() }];
         let with = if with.is_empty() { &everyone[..] } else { with };
         if with.iter().any(|g| g.with == ShareWith::Link && (g.id == "*" || !self.cfg.public_links)) {
@@ -299,6 +338,7 @@ impl<B: Backend> Engine<B> {
         }
         let mut r = ShareReport::default();
         let (origin, docs) = self.covered(ctx, what, recursive, &mut r)?;
+        newest(version, &docs)?;
         let start = Uri::parse(&origin).map(|u| u.ulid());
         for d in docs {
             // Whoever may share other people's documents still does so one at a time.
@@ -372,7 +412,32 @@ impl<B: Backend> Engine<B> {
     /// Revokes shares: all of them, or those with the named people and groups. With
     /// `recursive`, also what was shared through this document or folder.
     pub fn unshare(&self, ctx: &CallerContext, what: &str, with: &[Grantee], recursive: bool, apply: bool) -> CpResult<ShareReport> {
+        self.unshare_version(ctx, what, with, recursive, apply, None)
+    }
+
+    /// Changes only a document that is still the same as in `version`.
+    pub fn unshare_version(
+        &self,
+        ctx: &CallerContext,
+        what: &str,
+        with: &[Grantee],
+        recursive: bool,
+        apply: bool,
+        version: Option<&str>,
+    ) -> CpResult<ShareReport> {
         let _l = self.lock().map_err(store_error)?;
+        self.unshare_locked(ctx, what, with, recursive, apply, version)
+    }
+
+    pub(crate) fn unshare_locked(
+        &self,
+        ctx: &CallerContext,
+        what: &str,
+        with: &[Grantee],
+        recursive: bool,
+        apply: bool,
+        version: Option<&str>,
+    ) -> CpResult<ShareReport> {
         let mut r = ShareReport::default();
         let named = |s: &Share| with.is_empty() || with.iter().any(|g| g.with == s.with && (g.id == s.id || g.with == ShareWith::Link));
         let doc = match self.find(ctx, what) {
@@ -404,6 +469,7 @@ impl<B: Backend> Engine<B> {
             }
             Err(e) => return Err(e),
         };
+        newest(version, doc.as_slice())?;
         if let Some(d) = &doc {
             let mut left = self.shares_now(ctx, d).map_err(store_error)?;
             let n = left.len();

@@ -777,7 +777,7 @@ fn hold(raw: &[String], l: &Link) -> Out {
 }
 
 fn share(raw: &[String], l: &Link) -> Out {
-    let a = Args::parse(raw, &["with"], &["write", "recursive", "yes", "dry-run", "link"])?;
+    let a = Args::parse(raw, &["with", "version"], &["write", "recursive", "yes", "dry-run", "link"])?;
     a.at_most(1)?;
     let what = a.need(0, "uri|path|folder")?;
     let mut with: Vec<String> = a.all("with").into_iter().map(str::to_owned).collect();
@@ -792,6 +792,7 @@ fn share(raw: &[String], l: &Link) -> Out {
         ("write", Json::Bool(a.flag("write"))),
         ("recursive", Json::Bool(recursive)),
         ("apply", Json::Bool(apply)),
+        ("version", a.get("version").map_or(Json::Null, s)),
     ];
     let j = l.client()?.post("/v1/share", &obj(q)).map_err(cp)?;
     let r: ShareReport = as_report(j.get("report").unwrap_or(&Json::Null))?;
@@ -816,7 +817,7 @@ fn share(raw: &[String], l: &Link) -> Out {
 }
 
 fn unshare(raw: &[String], l: &Link) -> Out {
-    let a = Args::parse(raw, &["with"], &["recursive", "dry-run", "link"])?;
+    let a = Args::parse(raw, &["with", "version"], &["recursive", "dry-run", "link"])?;
     a.at_most(1)?;
     let what = a.need(0, "uri|path|folder")?;
     let mut with: Vec<String> = a.all("with").into_iter().map(str::to_owned).collect();
@@ -824,7 +825,13 @@ fn unshare(raw: &[String], l: &Link) -> Out {
         with.push("link".into());
     }
     let apply = !a.flag("dry-run");
-    let q = vec![("what", s(what)), ("with", with.to_json()), ("recursive", Json::Bool(a.flag("recursive"))), ("apply", Json::Bool(apply))];
+    let q = vec![
+        ("what", s(what)),
+        ("with", with.to_json()),
+        ("recursive", Json::Bool(a.flag("recursive"))),
+        ("apply", Json::Bool(apply)),
+        ("version", a.get("version").map_or(Json::Null, s)),
+    ];
     let j = l.client()?.post("/v1/unshare", &obj(q)).map_err(cp)?;
     let r: ShareReport = as_report(j.get("report").unwrap_or(&Json::Null))?;
     Ok(crate::unshare_output(&r, what, apply))
@@ -902,7 +909,7 @@ fn apply(raw: &[String], l: &Link) -> Out {
 }
 
 fn purge(raw: &[String], l: &Link) -> Out {
-    let a = Args::parse(raw, &[], &["confirm"])?;
+    let a = Args::parse(raw, &["version"], &["confirm"])?;
     a.at_most(1)?;
     let what = a.need(0, "uri|path")?;
     if !a.flag("confirm") {
@@ -913,7 +920,7 @@ fn purge(raw: &[String], l: &Link) -> Out {
             format!("ord purge {what} --confirm"),
         ));
     }
-    let j = l.client()?.post("/v1/documents/purge", &obj(vec![("what", s(what))])).map_err(cp)?;
+    let j = l.client()?.post("/v1/documents/purge", &obj(vec![("what", s(what)), ("version", a.get("version").map_or(Json::Null, s))])).map_err(cp)?;
     done(format!("Erased {}\n", text(&j, "purged")), j)
 }
 

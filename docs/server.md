@@ -137,7 +137,7 @@ steps:
 ```
 
 A token with `--slice` finds, reads and saves only documents of that slice, and can make
-proposals. With `ord request`, it can ask a person to accept one, or to start an action. A person answers with `ord approve`; for an
+proposals. With `ord request`, it can ask a person to accept one, to bring back, share or erase a document, or to start an action. A person answers with `ord approve`; for an
 action, add `--config <folder>` with the settings that define it, since the program runs on your computer.
 
 Any other sandbox gets `ORD_SERVER` and `ORD_TOKEN` in its environment. A place without a

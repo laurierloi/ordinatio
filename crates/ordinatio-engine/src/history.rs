@@ -37,7 +37,7 @@ impl<B: Backend> Engine<B> {
         self.gone(ctx, what, |d| self.may_restore(ctx, d))
     }
 
-    fn gone(&self, ctx: &CallerContext, what: &str, fits: impl Fn(&Document) -> CpResult<bool>) -> CpResult<Option<Document>> {
+    pub(crate) fn gone(&self, ctx: &CallerContext, what: &str, fits: impl Fn(&Document) -> CpResult<bool>) -> CpResult<Option<Document>> {
         let what = what.strip_prefix("files/").unwrap_or(what);
         let key;
         let at = match (Uri::parse(what), what.split_once('/')) {
@@ -67,7 +67,7 @@ impl<B: Backend> Engine<B> {
         Ok(self.cfg.is_proposal_path(&d.path) && first.is_some_and(|v| v.author_id == ctx.principal_id) && self.might(ctx, d, Action::Read)?)
     }
 
-    fn might(&self, ctx: &CallerContext, d: &Document, action: Action) -> CpResult<bool> {
+    pub(crate) fn might(&self, ctx: &CallerContext, d: &Document, action: Action) -> CpResult<bool> {
         let mut before = d.clone();
         before.deleted_at = None;
         let grants = self.store.grants(ctx, &d.uri).map_err(store_error)?;
@@ -133,10 +133,21 @@ impl<B: Backend> Engine<B> {
     }
 
     /// Brings back a deleted document, or the text of an older version, as a new version.
-    /// Address, place, owner and access stay as they are now.
+    /// Address, place, owner and access stay as they are now. With `<version>.<newest>`, it
+    /// only replaces that newest version.
     pub fn restore(&self, ctx: &CallerContext, what: &str, version: Option<&str>) -> CpResult<CommitResponse> {
         let _l = self.lock().map_err(store_error)?;
         let d = self.find_any(ctx, what)?;
+        let version = match version.and_then(|v| v.split_once('.')) {
+            Some((_, newest)) if newest != d.current_version_id => return Err(stale(Some(&d.current_version_id))),
+            Some((v, _)) => Some(v),
+            None => version,
+        };
+        Ok(self.bring_back(ctx, &d, version, false)?.response)
+    }
+
+    /// With `rehearse`, nothing is stored.
+    pub(crate) fn bring_back(&self, ctx: &CallerContext, d: &Document, version: Option<&str>, rehearse: bool) -> CpResult<Saved> {
         let shown = d.display_path.as_deref().unwrap_or(&d.path);
         if d.deleted_at.is_none() {
             if version.is_none() {
@@ -147,7 +158,7 @@ impl<B: Backend> Engine<B> {
                     format!("ord log {}, then ord restore {} --version <id>", d.uri, d.uri),
                 ));
             }
-            self.no_unsaved_edits(&d)?;
+            self.no_unsaved_edits(d)?;
         } else if let Some(h) = self.store.get_by_path(ctx, &d.domain, &d.path, self.now()).map_err(store_error)? {
             return Err(unprocessable(
                 "PathInUse",
@@ -156,9 +167,9 @@ impl<B: Backend> Engine<B> {
                 format!("Move or rename the other file and store that. Then run: ord restore {}", d.uri),
             ));
         }
-        let text = self.restored_text(ctx, &d, version)?;
-        let opts = SaveOptions { target: Some(d.uri.clone()), mime_type: d.mime_type.clone(), ..Default::default() };
-        Ok(self.save(ctx, &d.domain, shown, &text, Some(&d.current_version_id), opts)?.response)
+        let text = self.restored_text(ctx, d, version)?;
+        let opts = SaveOptions { target: Some(d.uri.clone()), mime_type: d.mime_type.clone(), rehearse, ..Default::default() };
+        self.save(ctx, &d.domain, shown, &text, Some(&d.current_version_id), opts)
     }
 
     /// What happened lately to rules, skills and accepted documents, for the digest.
