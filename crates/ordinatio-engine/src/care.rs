@@ -154,6 +154,30 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
+    /// The pack of a document, if `text` is what the pack itself would have stored there. The document then
+    /// counts as unmodified again and follows the pack. Every field has to agree, because following replaces
+    /// them all: a document that is private or scoped only here must not lose that.
+    fn packs_own(&self, ctx: &CallerContext, d: &Document, text: &[u8]) -> Option<String> {
+        let pack = d.origin_pack.as_ref()?;
+        let at_home = |rel: &str| rel.split_once('/').is_some_and(|(domain, path)| domain == d.domain && nfc::nfc_lower(path) == d.path);
+        let seed = self.cfg.seeds.iter().find(|(rel, s)| s.pack == *pack && at_home(rel))?.1;
+        let healed = |bytes: &[u8]| {
+            let at = HealAt {
+                path: &d.path,
+                display_path: d.display_path.as_deref(),
+                domain: &d.domain,
+                project: d.project.as_deref(),
+                caller_id: &ctx.principal_id,
+                caller_kind: ctx.kind,
+                existing: Some(&d.uri),
+                minted: d.uri.ulid(),
+            };
+            self.heal(bytes, &at).ok().map(|h| String::from_utf8_lossy(&h.normalized_bytes).into_owned())
+        };
+        let (theirs, ours) = (healed(&as_stored(&seed.bytes, d).ok()?)?, healed(text)?);
+        (theirs[body_start(&theirs)..] == ours[body_start(&ours)..] && fields(&theirs, |_| true) == fields(&ours, |_| true)).then(|| pack.clone())
+    }
+
     /// Replaces a document's text with that of a proposal, and removes the proposal.
     /// Address, owner and access of the document stay as they are. With `version`, only that
     /// version of the proposal is accepted, and with `<proposal>.<document>` it also
@@ -185,7 +209,8 @@ impl<B: Backend> Engine<B> {
         self.may_accept(ctx, &p, &d, attest)?;
         let text = self.accepted_text(&p, &d, attest)?;
         let shown = d.display_path.clone().unwrap_or_else(|| d.path.clone());
-        let r = self.save(ctx, &d.domain, &shown, &text, Some(&d.current_version_id), SaveOptions::default())?;
+        let opts = SaveOptions { origin: self.packs_own(ctx, &d, &text), ..Default::default() };
+        let r = self.save(ctx, &d.domain, &shown, &text, Some(&d.current_version_id), opts)?;
         if attest && p.source_trust != SourceTrust::HumanAuthored {
             let details =
                 json::Json::Obj(vec![("accepted".into(), json::Json::Str(p.uri.to_string())), ("was".into(), json::Json::Str(p.source_trust.to_string()))]);
@@ -212,12 +237,13 @@ impl<B: Backend> Engine<B> {
     /// decided before. With `dry_run`, it only says which.
     fn offer(&self, ctx: &CallerContext, domain: &str, path: &str, text: &[u8], dry_run: bool) -> CpResult<bool> {
         let key = nfc::nfc_lower(path);
-        let new = fingerprint(&String::from_utf8_lossy(text));
+        let text_of = |t: &str| (fingerprint(t), content_fields(t));
+        let new = text_of(&String::from_utf8_lossy(text));
         // The same offer, accepted or turned down earlier, is not made again.
         for d in self.store.documents(ctx).map_err(store_error)? {
             if d.domain == domain && d.path == key {
                 for v in self.store.versions(ctx, &d.uri).map_err(store_error)? {
-                    if self.stored(&v.blob_sha256).is_ok_and(|t| fingerprint(&t) == new) {
+                    if self.stored(&v.blob_sha256).is_ok_and(|t| text_of(&t) == new) {
                         return Ok(false);
                     }
                 }
@@ -298,8 +324,7 @@ impl<B: Backend> Engine<B> {
             }
             // The upstream text as it would be stored here.
             let current = self.stored(&d.blob_sha256)?;
-            let next = set_fields(&s.bytes, &[("uri", Some(d.uri.to_string())), ("owner", Some(write_scalar(&d.owner_id)))])
-                .map_err(|e| ControlPlaneError::unprocessable(e.payload(path)))?;
+            let next = as_stored(&s.bytes, &d).map_err(|e| ControlPlaneError::unprocessable(e.payload(path)))?;
             let same = |a: &str, b: &str| a[body_start(a)..] == b[body_start(b)..] && content_fields(a) == content_fields(b);
             let next_text = String::from_utf8_lossy(&next).into_owned();
             if same(&current, &next_text) {
@@ -614,15 +639,20 @@ pub(crate) fn merge_text(old: &str, new: &str, keep: impl Fn(&str) -> bool) -> S
     format!("---\n{fm}---\n{}", &new[body_start(new)..])
 }
 
+/// A pack's text with the address and the owner that the document has here.
+fn as_stored(seed: &[u8], d: &Document) -> Result<Vec<u8>, HealError> {
+    set_fields(seed, &[("uri", Some(d.uri.to_string())), ("owner", Some(write_scalar(&d.owner_id)))])
+}
+
 /// Fields that make up the content, for comparing two versions of a seed.
 fn content_fields(t: &str) -> Vec<(String, Value)> {
-    let fm = t[..body_start(t)].trim_start_matches("---\n").trim_end_matches("---\n").to_owned();
-    let mut v: Vec<_> = parse_mapping(&fm)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| !IDENTITY.contains(&e.key.as_str()) && !matches!(e.key.as_str(), "type" | "model_policy") && !e.value.is_null())
-        .map(|e| (e.key, e.value))
-        .collect();
+    fields(t, |k| !IDENTITY.contains(&k) && !matches!(k, "type" | "model_policy"))
+}
+
+/// The fields of the frontmatter that have a value, without their order.
+fn fields(t: &str, wanted: impl Fn(&str) -> bool) -> Vec<(String, Value)> {
+    let fm = t[..body_start(t)].trim_start_matches("---\n").trim_end_matches("---\n");
+    let mut v: Vec<_> = parse_mapping(fm).unwrap_or_default().into_iter().filter(|e| wanted(&e.key) && !e.value.is_null()).map(|e| (e.key, e.value)).collect();
     v.sort_by(|a, b| a.0.cmp(&b.0));
     v
 }

@@ -252,6 +252,67 @@ fn rejected_ideas_do_not_come_back() {
     l.ok(&["fsck"]);
 }
 
+/// A skill of the pack `base`, customized here, and then taken over from the pack again.
+fn accepted(change: &str) -> Lab {
+    let l = Lab::ready();
+    let ours = format!("{LOCAL}/how-to-use-templates.md");
+    l.edit(&ours, "## Steps", "## Steps\n\nOUR WAY");
+    if !change.is_empty() {
+        l.edit(&ours, "visibility: shared", change);
+    }
+    l.ok(&["sync"]);
+    upstream(&l, "## Steps", "## Steps\n\nFIRST");
+    assert!(l.ok(&["apply"]).contains("proposed  team/inbox"));
+    l.ok(&["promote", "team/inbox/proposals/pack-updates/base/skills/how-to-use-templates.md", "--into", "team/skills/how-to-use-templates.md"]);
+    assert!(l.read(&ours).contains("FIRST") && !l.read(&ours).contains("OUR WAY"));
+    l
+}
+
+fn upstream(l: &Lab, a: &str, b: &str) {
+    l.edit(&format!("{UPSTREAM}/how-to-use-templates.md"), a, b);
+    l.ok(&["pack", "update", "base"]);
+}
+
+#[test]
+fn an_accepted_update_follows_the_pack_again() {
+    let l = accepted("");
+    let ours = format!("{LOCAL}/how-to-use-templates.md");
+    upstream(&l, "FIRST", "SECOND");
+    assert_eq!(l.ok(&["apply"]), "updated   team/skills/how-to-use-templates.md\n");
+    assert!(l.read(&ours).contains("SECOND"));
+    // An edit of one's own is never overwritten.
+    l.edit(&ours, "SECOND", "SECOND, OUR WAY");
+    l.ok(&["sync"]);
+    upstream(&l, "SECOND", "THIRD");
+    assert!(l.ok(&["apply"]).starts_with("proposed") && l.read(&ours).contains("OUR WAY"));
+}
+
+#[test]
+fn an_accepted_update_keeps_its_own_access() {
+    let l = accepted("visibility: private");
+    upstream(&l, "FIRST", "SECOND");
+    let t = l.ok(&["apply"]);
+    let now = l.read(&format!("{LOCAL}/how-to-use-templates.md"));
+    assert!(t.starts_with("proposed") && now.contains("visibility: private") && !now.contains("SECOND"), "{t}\n{now}");
+}
+
+#[test]
+fn a_change_of_the_frontmatter_is_offered_too() {
+    let l = Lab::ready();
+    let ours = format!("{LOCAL}/how-to-use-templates.md");
+    l.edit(&ours, "## Steps", "## Steps\n\nOUR WAY");
+    l.ok(&["sync"]);
+    upstream(&l, "## Steps", "## Steps\n\nFIRST");
+    l.ok(&["apply"]);
+    upstream(&l, "Use when testing.", "Use when trying.");
+    let offer = "proposed  team/inbox/proposals/pack-updates/base/skills/how-to-use-templates.md\n";
+    let (c, t) = l.ord(&["apply", "--dry-run"]);
+    assert!(c == 2 && t.starts_with(offer), "{t}");
+    assert_eq!(l.ok(&["apply"]), offer);
+    assert!(l.read(&format!("{UPDATES}/base/skills/how-to-use-templates.md")).contains("Use when trying."));
+    assert_eq!(l.ok(&["apply"]), "Everything matches the configuration.\n", "the same offer is made once");
+}
+
 #[test]
 fn templates_migrate_through_proposals() {
     let l = Lab::ready();

@@ -328,5 +328,7 @@ untouched and reported. Headings are recognized in the `#` style only.
   with `model_policy_floor: local_only`.
 - `ord promote <proposal> --into <document>` is an addition. Without it, updates and
   migrations arriving as proposals would have to be copied by hand.
+  A document follows its pack again once it is exactly what the pack would have stored there, access included.
+  A document that differs, for example because it is private here, still gets proposals.
 - A rejected proposal is recognized by its words and sources, not by its name. People can
   propose it again at once; agents have to wait 90 days, unless configured otherwise.
