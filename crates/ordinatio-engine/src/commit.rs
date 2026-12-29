@@ -483,10 +483,6 @@ impl<B: Backend> Engine<B> {
                 },
             });
         }
-        if let Some((d, r)) = &subject {
-            let b = self.blobs.get(&d.blob_sha256).and_then(|b| b.ok_or(StoreError::NotFound)).map_err(store_error)?;
-            self.write(ctx, r, None, &b, Some(d), false, None).map_err(store_error)?;
-        }
         let alias = opts.promotion.as_ref().filter(|p| base.is_some() && p.from != rec.uri).map(|p| AliasRecord {
             event_id: new_id(ts).to_string(),
             ts,
@@ -502,7 +498,16 @@ impl<B: Backend> Engine<B> {
         }
         let on_disk = opts.disk_sha.unwrap_or_else(|| sha256::sha256_hex(original));
         let disk = opts.source_file.map(|f| (f, on_disk));
-        let seq = self.write(ctx, &rec, alias, &normalized, existing.as_ref(), concurrent, disk).map_err(store_error)?;
+        let change = Change::Save { rec: &rec, alias, bytes: &normalized, before: existing.as_ref(), concurrent, disk };
+        let seq = match &subject {
+            Some((d, r)) => {
+                let b = self.blobs.get(&d.blob_sha256).and_then(|b| b.ok_or(StoreError::NotFound)).map_err(store_error)?;
+                let file = Change::Save { rec: r, alias: None, bytes: &b, before: Some(d), concurrent: false, disk: None };
+                B::persist_both(self, ctx, file, change)
+            }
+            None => B::persist(self, ctx, change),
+        }
+        .map_err(store_error)?;
         if let Some(was) = vouched {
             let details = json::Json::Obj(vec![("version".into(), json::Json::Str(rec.version_id.clone())), ("was".into(), json::Json::Str(was.to_string()))]);
             let (uri, details) = (rec.uri.to_string(), details.to_string());
