@@ -133,7 +133,10 @@ fn a_person_approves_what_an_agent_asks_for() {
     // Neither the agent nor a wrong version gets it through.
     l.no(&["approve", &r, "--version", &version, "--as", "agent:helper"], "");
     l.no(&["approve", &r, "--version", "01JGY8X9K2M4N5P6Q7R8S9T0V1"], "not what was shown");
-    let t = l.ok(&["approve", &r, "--version", &version]);
+    let t = l.ok(&["approve", &r, "--version", &version, "--note", "Carried out by helper. They wrote: yes"]);
+    // Whoever asked can read what was decided.
+    let log = l.ok(&["log", &r, "--as", "agent:helper"]);
+    assert!(log.contains("accepted by user:me: Carried out by helper. They wrote: yes"), "{log}");
     assert!(t.contains("Approved: ord promote") && t.contains("Promoted to"), "{t}");
     assert!(l.read("sync/files/work/rules/brief.md").contains("source_trust: human_authored"));
     // Once only.
@@ -190,6 +193,17 @@ fn what_is_shown_is_what_is_stored() {
     let stored = l.read(&format!("sync/files/work/{path}"));
     assert!(bare(&t).contains(stored.trim_end()), "{t}\n{stored}");
 
+    // The path decides about some lines, too.
+    for (name, path, line) in [("p", "project/a/tasks/x.md", "project: a"), ("q", "refs/x.md", "source_trust: untrusted_external")] {
+        l.agent(&format!("inbox/proposals/{name}.md"), "# Note\n\nWords.\n");
+        let r = l.ask(&["promote", &format!("work/inbox/proposals/{name}.md"), "--to", "canonical", "--path", path]);
+        let (t, version) = l.shown(&r);
+        assert!(t.contains(line), "{t}");
+        l.ok(&["approve", &r, "--version", &version]);
+        let stored = l.read(&format!("sync/files/work/{path}"));
+        assert!(bare(&t).contains(stored.trim_end()), "{t}\n{stored}");
+    }
+
     // A person who edits a request did not ask for it.
     l.agent("inbox/proposals/n.md", "# Note\n\nMore words.\n");
     let r = l.ask(&["promote", "work/inbox/proposals/n.md", "--to", "canonical", "--path", "notes/more.md"]);
@@ -198,6 +212,48 @@ fn what_is_shown_is_what_is_stored() {
     l.ok(&["sync"]);
     let t = l.shown(&r).0;
     assert!(t.contains("Asked by  agent:helper, and changed by user:me"), "{t}");
+}
+
+/// What is written about a decision stays for good, and a helper reads what `ord approve` prints.
+#[test]
+fn a_decision_holds_no_secret_and_shows_no_guarded_text() {
+    let l = Lab::new("").start();
+    l.agent("inbox/proposals/n.md", "# Note\n\nWords.\n");
+    let r = l.ask(&["promote", "work/inbox/proposals/n.md", "--to", "canonical", "--path", "notes/n.md"]);
+    let version = l.shown(&r).1;
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    l.no(&["approve", &r, "--version", &version, "--note", &key], "secret");
+    l.no(&["promote", &r, "--reject", &key], "secret");
+    assert!(!l.read("sync/.ordinatio/journal/pc.jsonl").contains(&key) && !l.exists("sync/files/work/notes/n.md"));
+    // A refused note decides nothing. Invisible characters become visible.
+    l.ok(&["promote", &r, "--reject", "Say\u{202e} it\nshorter"]);
+    let log = l.ok(&["log", &r, "--as", "agent:helper"]);
+    assert!(log.contains("rejected by user:me: Say<U+202E> it shorter"), "{log}");
+
+    l.write("sync/files/work/inbox/proposals/s.md", "---\nmodel_policy: local_only\n---\nGuarded words.\n");
+    l.ok(&["sync"]);
+    let t = l.ok(&["request", "Because of guarded things", "--", "promote", "work/inbox/proposals/s.md", "--to", "canonical", "--path", "notes/guarded.md"]);
+    let r = t.split("ord approve ").nth(1).unwrap().trim().to_owned();
+    // The list, one request, and one that cannot be approved.
+    let check = |args: &[&str]| {
+        let t = l.ok(&[&["approve", "--cloud"], args].concat());
+        assert!(!t.to_lowercase().contains("guarded") && !t.contains("To run exactly this"), "{t}");
+    };
+    [&["--json"][..], &[], &[&r], &[&r, "--json"]].iter().for_each(|a| check(a));
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("Guarded words."), "{t}");
+    l.no(&["approve", &r, "--cloud", "--version", &version], "Nothing was approved");
+    l.write("sync/files/work/notes/guarded.md", "x\n");
+    l.ok(&["sync"]);
+    assert!(l.ok(&["approve", &r]).contains("cannot be approved"));
+    [&["--json"][..], &[], &[&r], &[&r, "--json"]].iter().for_each(|a| check(a));
+    // What was opened to such models is there.
+    let file = "cfg/domains/work.yaml";
+    l.write(file, &l.read(file).replace("local_only", "approved_cloud"));
+    l.agent("inbox/proposals/o.md", "Open words.\n");
+    let r = l.ask(&["promote", "work/inbox/proposals/o.md", "--to", "canonical", "--path", "notes/o.md"]);
+    let t = l.ok(&["approve", &r, "--cloud"]);
+    assert!(t.contains("Open words.") && t.contains("To run exactly this"), "{t}");
 }
 
 #[test]

@@ -519,7 +519,7 @@ impl App {
                 let (path, r) = e.request(ctx, &command, f.need("why")?, f.opt("domain"), |path| self.count_proposal(c, path))?;
                 obj(vec![("path", s(&path)), ("request", e.request_view(ctx, &r.uri.to_string())?.to_json())])
             }
-            ("POST", "/v1/requests/approve") => e.approve(ctx, what()?, f.need("version")?)?.to_json(),
+            ("POST", "/v1/requests/approve") => e.approve(ctx, what()?, f.need("version")?, f.opt("note"))?.to_json(),
             ("POST", "/v1/documents/new") => {
                 let n = e.from_template(f.need("type")?, f.need("title")?, f.need("domain")?, f.opt("project"))?;
                 obj(vec![("path", s(&n.path)), ("text", s(&n.text))])

@@ -4,6 +4,7 @@
 //! servers run them on worker threads. Every read takes the caller and filters by the
 //! policy crate, so no query can forget the access rule.
 
+use crate::journal::Decided;
 use ordinatio_core::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -273,6 +274,8 @@ pub trait SharedStore: MetadataStore {
     fn record_audit(&self, ctx: &CallerContext, e: &AuditEntry<'_>) -> StoreResult<()>;
     fn candidates(&self, ctx: &CallerContext, target_norm: &str, now: Timestamp) -> StoreResult<Vec<Document>>;
     fn rejection(&self, ctx: &CallerContext, fingerprint: &str, now: Timestamp) -> StoreResult<Option<(String, Timestamp)>>;
+    /// The last decision about a proposal. The caller checks who may read that.
+    fn decided(&self, ctx: &CallerContext, uri: &Uri, now: Timestamp) -> StoreResult<Option<Decided>>;
     fn concurrent(&self) -> StoreResult<Vec<Fork>>;
 }
 

@@ -1,6 +1,7 @@
 //! PostgreSQL metadata store. Requests run as `scr_runtime`, so row security applies to
 //! every statement, whatever this code asks for (section 5.4).
 
+use crate::journal::Decided;
 use crate::traits::*;
 use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_core::*;
@@ -958,6 +959,19 @@ impl SharedStore for PostgresStore {
             let mut k = Cur::new(r);
             let (decision, why, until, active) = (k.text()?, k.opt(), k.parse_opt(Timestamp::parse)?, k.flag());
             Ok(until.filter(|_| active && decision == "rejected").map(|u| (why.unwrap_or_default(), u)))
+        })
+    }
+
+    fn decided(&self, ctx: &CallerContext, uri: &Uri, now: Timestamp) -> Res<Option<Decided>> {
+        self.with(ctx, now, |c| {
+            let sql = format!(
+                "SELECT decision, decided_by, {}, reason FROM proposal_feedback WHERE proposal_uri = $1 ORDER BY decided_at DESC, feedback_id DESC LIMIT 1",
+                ts("decided_at")
+            );
+            let Some(r) = c.query(&sql, &[t(uri)])?.into_iter().next() else { return Ok(None) };
+            let mut k = Cur::new(r);
+            let (decision, by, at, reason) = (k.text()?, k.text()?, k.parse_opt(Timestamp::parse)?, k.opt());
+            Ok(at.map(|at| Decided { decision, by, at, reason }))
         })
     }
 

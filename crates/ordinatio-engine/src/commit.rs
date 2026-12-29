@@ -97,6 +97,41 @@ impl Checked {
 }
 
 impl<B: Backend> Engine<B> {
+    /// A text as it is stored at its place, with what the place decides about it.
+    pub(crate) fn placed(
+        &self,
+        ctx: &CallerContext,
+        vp: &ValidPath,
+        domain: &str,
+        bytes: &[u8],
+        existing: Option<&Uri>,
+        minted: Ulid,
+    ) -> CpResult<(HealResult, Vec<ErrorPayload>)> {
+        let project = self.project_of(&vp.path);
+        let at = HealAt {
+            path: &vp.path,
+            display_path: vp.display_path.as_deref(),
+            domain,
+            project: project.as_deref(),
+            caller_id: &ctx.principal_id,
+            caller_kind: ctx.kind,
+            existing,
+            minted,
+        };
+        let mut h = self.heal(bytes, &at).map_err(|e| ControlPlaneError::unprocessable(e.payload(&vp.path)))?;
+        if let Some(e) = h.document.conditional_errors.first() {
+            return Err(ControlPlaneError::unprocessable(e.payload(&vp.path, h.document.body_line)));
+        }
+        let mut warnings: Vec<_> = h.warnings.iter().map(warning).collect();
+        if let Some((trust, why)) = self.source_ceiling(ctx, &h.document.frontmatter)? {
+            h.document.frontmatter.source_trust = trust;
+            h.normalized_bytes = set_fields(&h.normalized_bytes, &[("source_trust", Some(trust.to_string()))])
+                .map_err(|e| ControlPlaneError::unprocessable(e.payload(&vp.path)))?;
+            warnings.push(why);
+        }
+        Ok((h, warnings))
+    }
+
     /// Runs the checks of a save on one file without storing it. `tier` checks the file
     /// as if it had that tier, for example before a promotion.
     pub fn check(&self, ctx: &CallerContext, domain: &str, raw_path: &str, bytes: &[u8], tier: Option<Tier>) -> Checked {
@@ -252,36 +287,13 @@ impl<B: Backend> Engine<B> {
 
         let ts = self.next_ts().map_err(store_error)?;
         let minted = opts.minted.unwrap_or_else(|| new_id(ts));
-        let project = self.project_of(&vp.path);
         let mut warnings = Vec::new();
         // The file that a description is about, with its new settings.
         let mut subject = None;
         let (rec, normalized, parsed) = if markdown {
-            let mut h = self
-                .heal(
-                    bytes,
-                    &HealAt {
-                        path: &vp.path,
-                        display_path: vp.display_path.as_deref(),
-                        domain,
-                        project: project.as_deref(),
-                        caller_id: &ctx.principal_id,
-                        caller_kind: ctx.kind,
-                        existing: existing.as_ref().filter(|_| opts.promotion.is_none()).map(|e| &e.uri),
-                        minted,
-                    },
-                )
-                .map_err(|e| ControlPlaneError::unprocessable(e.payload(&vp.path)))?;
-            if let Some(e) = h.document.conditional_errors.first() {
-                return Err(ControlPlaneError::unprocessable(e.payload(&vp.path, h.document.body_line)));
-            }
-            warnings.extend(h.warnings.iter().map(warning));
-            if let Some((trust, why)) = self.source_ceiling(ctx, &h.document.frontmatter)? {
-                h.document.frontmatter.source_trust = trust;
-                h.normalized_bytes = set_fields(&h.normalized_bytes, &[("source_trust", Some(trust.to_string()))])
-                    .map_err(|e| ControlPlaneError::unprocessable(e.payload(&vp.path)))?;
-                warnings.push(why);
-            }
+            let known = existing.as_ref().filter(|_| opts.promotion.is_none()).map(|e| &e.uri);
+            let (h, w) = self.placed(ctx, &vp, domain, bytes, known, minted)?;
+            warnings.extend(w);
             (self.record_of(ctx, &h.document.frontmatter, h.document.has_conditionals, ts), h.normalized_bytes, Some(h.document))
         } else if let Some(asset) = &describes {
             let started = match (&existing, started_from) {

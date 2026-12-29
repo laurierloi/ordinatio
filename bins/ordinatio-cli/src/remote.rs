@@ -853,8 +853,13 @@ impl crate::ask::Requests for Link {
     fn one(&self, what: &str) -> Result<RequestView, Fail> {
         as_report(&self.client()?.get("/v1/requests", &[("what", what)]).map_err(cp)?)
     }
-    fn approve(&self, what: &str, version: &str) -> Result<RequestView, Fail> {
-        as_report(&self.client()?.post("/v1/requests/approve", &obj(vec![("what", s(what)), ("version", s(version))])).map_err(cp)?)
+    fn approve(&self, what: &str, version: &str, note: Option<&str>) -> Result<RequestView, Fail> {
+        as_report(
+            &self
+                .client()?
+                .post("/v1/requests/approve", &obj(vec![("what", s(what)), ("version", s(version)), ("note", note.map_or(Json::Null, s))]))
+                .map_err(cp)?,
+        )
     }
 }
 

@@ -4,7 +4,7 @@ use crate::*;
 use ordinatio_config::{MigrationOp, Template};
 use ordinatio_parser::yaml::{Value, parse_mapping, write_scalar};
 use ordinatio_parser::{Rewrite, peek_uri, rewrite, set_fields};
-use ordinatio_policy::{Action, authorize, scan_secrets};
+use ordinatio_policy::{Action, Finding as SecretFinding, authorize, scan_secrets};
 use std::collections::BTreeSet;
 
 json_struct! {
@@ -93,6 +93,11 @@ impl<B: Backend> Engine<B> {
 
     /// Removes a proposal and keeps the decision about it.
     pub(crate) fn close(&self, ctx: &CallerContext, d: &Document, decision: Decision, reason: Option<&str>) -> CpResult<()> {
+        // It stays for good, like a text.
+        let found = scan_secrets(reason.unwrap_or_default());
+        if !found.is_empty() {
+            return Err(ControlPlaneError::unprocessable(SecretFinding::payload("the reason", &found)));
+        }
         let text = self.stored(&d.blob_sha256)?;
         self.remove(ctx, &d.uri, &d.current_version_id)?;
         (|| {
@@ -105,7 +110,7 @@ impl<B: Backend> Engine<B> {
                 fingerprint_sha256: fingerprint(&text),
                 decision,
                 decided_by: ctx.principal_id.clone(),
-                reason: reason.map(str::to_owned),
+                reason: reason.map(ordinatio_policy::reveal),
                 cooldown_until: (decision == Decision::Rejected).then(|| ts.plus_days(self.cfg.rejection_cooldown_days)),
             };
             B::persist(self, ctx, Change::Feedback(&f)).map(|_| ())

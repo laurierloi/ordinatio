@@ -21,7 +21,7 @@ pub trait Requests {
     fn ask(&self, command: &[String], why: &str, domain: Option<&str>) -> Result<(String, RequestView), Fail>;
     fn all(&self) -> Result<Vec<RequestView>, Fail>;
     fn one(&self, what: &str) -> Result<RequestView, Fail>;
-    fn approve(&self, what: &str, version: &str) -> Result<RequestView, Fail>;
+    fn approve(&self, what: &str, version: &str, note: Option<&str>) -> Result<RequestView, Fail>;
 }
 
 impl Requests for crate::Session {
@@ -38,8 +38,8 @@ impl Requests for crate::Session {
     fn one(&self, what: &str) -> Result<RequestView, Fail> {
         self.e.request_view(&self.ctx, what).map_err(cp)
     }
-    fn approve(&self, what: &str, version: &str) -> Result<RequestView, Fail> {
-        self.e.approve(&self.ctx, what, version).map_err(cp)
+    fn approve(&self, what: &str, version: &str, note: Option<&str>) -> Result<RequestView, Fail> {
+        self.e.approve(&self.ctx, what, version, note).map_err(cp)
     }
 }
 
@@ -89,11 +89,36 @@ fn read(at: &dyn Requests, what: &str) -> Result<RequestView, Fail> {
     Ok(v)
 }
 
+const GUARDED: &str = "It may not go to a model in the cloud, so most of it is left out. To read it yourself:";
+
+/// `ord` cannot know whether a person or a model reads this, so a helper says so. What is left
+/// names the request and its document, and nothing that anyone wrote.
+fn for_cloud(v: RequestView) -> RequestView {
+    if !v.local_only {
+        return v;
+    }
+    RequestView {
+        command: v.command.into_iter().take(2).collect(),
+        version_id: None,
+        about: vec![],
+        reason: String::new(),
+        risk_why: String::new(),
+        text: None,
+        replaces: None,
+        problem: None,
+        ..v
+    }
+}
+
 pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
-    let a = Args::parse(raw, &["version", "config"], &[])?;
+    let a = Args::parse(raw, &["version", "config", "note"], &["cloud"])?;
     a.at_most(1)?;
+    let cloud = a.flag("cloud");
     let Some(what) = a.positional.first() else {
-        let all = at.all()?;
+        let mut all = at.all()?;
+        if cloud {
+            all = all.into_iter().map(for_cloud).collect();
+        }
         let line = |v: &RequestView| {
             let next = if v.problem.is_some() { "It cannot be approved. See why: " } else { "" };
             format!("{}\n    by {}, risk {}: {}\n    {next}ord approve {}\n", command_line(&v.command), v.by, v.risk, v.risk_why, v.uri)
@@ -103,6 +128,10 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
     };
     let Some(version) = a.get("version") else {
         let v = read(at, what)?;
+        if v.local_only && cloud {
+            let t = format!("{}\n\nAsked by  {}\n\n{}\n  ord approve {}\n", command_line(&v.command[..2.min(v.command.len())]), v.by, GUARDED, v.uri);
+            return done(reveal(&t), for_cloud(v).to_json());
+        }
         let mut t = describe(&v);
         match &v.problem {
             Some(p) => t.push_str(&format!("\nThis cannot be approved. {} {}\n", p.what, p.why)),
@@ -126,6 +155,9 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
             format!("Read it again: ord approve {}", v.uri),
         ));
     }
+    if v.local_only && cloud {
+        return Err(problem("GuardedText", "Nothing was approved.", GUARDED, format!("The person reads and approves it: ord approve {}", v.uri)));
+    }
     if let Some(p) = v.problem {
         return Err(p.boxed());
     }
@@ -137,7 +169,7 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
         }
         None => None,
     };
-    at.approve(what, version)?;
+    at.approve(what, version, a.get("note"))?;
     // The request is closed by now, so that it cannot run twice.
     let r = match &ready {
         Some(p) => p.start(&v.command[2..], g.json),
@@ -250,6 +282,7 @@ mod tests {
             about: vec![],
             text: None,
             replaces: None,
+            local_only: false,
             problem: None,
         };
         v.version_id = Some(v.seal());
@@ -274,7 +307,7 @@ mod tests {
         fn one(&self, _: &str) -> Result<RequestView, Fail> {
             Ok(self.one.clone())
         }
-        fn approve(&self, _: &str, _: &str) -> Result<RequestView, Fail> {
+        fn approve(&self, _: &str, _: &str, _: Option<&str>) -> Result<RequestView, Fail> {
             Ok(self.then.clone())
         }
     }

@@ -42,6 +42,8 @@ json_struct! {
         pub text: Option<String>,
         /// The text that it would replace.
         pub replaces: Option<String>,
+        /// Some of it may not go to a model in the cloud.
+        pub local_only: bool,
         /// Why it cannot be approved, for example because the document has changed.
         pub problem: Option<ErrorPayload>,
     }
@@ -246,7 +248,8 @@ impl<B: Backend> Engine<B> {
         let new = self.whole_text(ctx, &p.proposal)?;
         if let Some(d) = &p.into {
             let old = self.whole_text(ctx, d)?;
-            return Ok((self.accepted_text(&p.proposal, d, p.attest)?, Some(old)));
+            let new = self.accepted_text(&p.proposal, d, p.attest)?;
+            return Ok((self.at_its_place(ctx, p, &new, Some(&d.uri))?, Some(old)));
         }
         let trust = if p.attest { SourceTrust::HumanAuthored } else { p.proposal.source_trust };
         // What `promote` writes, too.
@@ -258,7 +261,14 @@ impl<B: Backend> Engine<B> {
             ("ttl", None),
         ];
         let new = set_fields(&new, &fields).map_err(|e| ControlPlaneError::unprocessable(e.payload(&p.proposal.path)))?;
-        Ok((new, None))
+        Ok((self.at_its_place(ctx, p, &new, None)?, None))
+    }
+
+    /// The path decides some lines too, such as the project, or how far a text is trusted.
+    fn at_its_place(&self, ctx: &CallerContext, p: &Plan, text: &[u8], existing: Option<&Uri>) -> CpResult<Vec<u8>> {
+        let domain = &p.proposal.domain;
+        let vp = PathValidator::validate(domain, &p.path).map_err(|e| ControlPlaneError::unprocessable(e.payload(&p.path)))?;
+        Ok(self.placed(ctx, &vp, domain, text, existing, new_id(self.now()))?.0.normalized_bytes)
     }
 
     /// Whether the text would be refused at its place. An approval counts only once, so it
@@ -446,8 +456,16 @@ impl<B: Backend> Engine<B> {
             text: None,
             replaces: None,
             command: vec![],
+            local_only: false,
             problem: None,
         };
+        // Also when the document behind it is gone, because then nobody knows.
+        let guarded = |d: &Document| d.model_policy != ModelPolicy::ApprovedCloud;
+        v.local_only = guarded(d)
+            || match &plan {
+                Some(p) => std::iter::once(&p.proposal).chain(&p.into).any(guarded),
+                None => action.is_none(),
+            };
         // Whoever asks knows what they asked for, and hears nothing more about it here.
         if let Some(p) = plan.as_ref().filter(|_| full && ctx.kind == PrincipalKind::Human) {
             for d in std::iter::once(&p.proposal).chain(&p.into) {
@@ -480,7 +498,7 @@ impl<B: Backend> Engine<B> {
 
     /// Closes a request as approved and returns its command, for the person's program to run.
     /// `version` is what the person read. Only a person can approve, and only once.
-    pub fn approve(&self, ctx: &CallerContext, what: &str, version: &str) -> CpResult<RequestView> {
+    pub fn approve(&self, ctx: &CallerContext, what: &str, version: &str, note: Option<&str>) -> CpResult<RequestView> {
         if ctx.kind != PrincipalKind::Human || !ctx.act_chain.is_empty() {
             return Err(denied(&Denial::HumanRequired));
         }
@@ -503,7 +521,7 @@ impl<B: Backend> Engine<B> {
         target.tier = Tier::Canonical;
         authorize(ctx, &target, &grants, Action::Promote, self.now()).map_err(|e| denied(&e))?;
         // The decision and the request itself stay in the history, and the command keeps its own record.
-        self.close(ctx, &d, Decision::Accepted, None)?;
+        self.close(ctx, &d, Decision::Accepted, note)?;
         Ok(v)
     }
 }

@@ -1,6 +1,7 @@
 //! SQLite metadata store: the disposable local index of the synced-folder mode.
 
 use crate::fold::{Folded, fold, fold_aliases};
+use crate::journal::Decided;
 use crate::journal::{JournalRecord, UpsertRecord, displaced};
 use crate::traits::*;
 use ordinatio_core::json::JsonCodec;
@@ -1371,6 +1372,20 @@ impl SharedStore for SqliteStore {
     }
     fn rejection(&self, _: &CallerContext, fingerprint: &str, now: Timestamp) -> Res<Option<(String, Timestamp)>> {
         self.active_rejection(fingerprint, now)
+    }
+    fn decided(&self, _: &CallerContext, uri: &Uri, _: Timestamp) -> Res<Option<Decided>> {
+        let rows = self.lock().query(
+            "SELECT decision, decided_by, decided_at, reason FROM proposal_feedback WHERE proposal_uri = ? ORDER BY decided_at DESC, feedback_id DESC LIMIT 1",
+            &[s(uri)],
+        )?;
+        let Some(r) = rows.first() else { return Ok(None) };
+        let own = |i: usize| r[i].text().map(str::to_owned);
+        Ok(own(2).as_deref().and_then(Timestamp::parse).map(|at| Decided {
+            decision: own(0).unwrap_or_default(),
+            by: own(1).unwrap_or_default(),
+            at,
+            reason: own(3),
+        }))
     }
     fn concurrent(&self) -> Res<Vec<Fork>> {
         self.forks()
