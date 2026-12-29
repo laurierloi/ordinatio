@@ -89,6 +89,11 @@ pub(crate) fn readers_of(d: &Document, visibility: Visibility, who: &[String]) -
     }
 }
 
+/// Names what a file's description says now, also if there is none.
+pub(crate) fn version_of(about: Option<&Document>) -> &str {
+    about.map_or("none", |s| &s.current_version_id)
+}
+
 fn newest(version: Option<&str>, docs: &[Document]) -> CpResult<()> {
     match docs.iter().find(|d| version.is_some_and(|v| v != d.current_version_id)) {
         Some(d) => Err(stale(Some(&d.current_version_id))),
@@ -161,10 +166,10 @@ impl<B: Backend> Engine<B> {
 
     /// Adds a version that changes only who may see the document. Its text was checked
     /// when it was stored, so nothing in it can stand in the way of a revocation.
-    fn set_access(&self, ctx: &CallerContext, d: &Document, shares: Vec<Share>) -> CpResult<()> {
+    fn set_access(&self, ctx: &CallerContext, d: &Document, about: Option<Document>, shares: Vec<Share>) -> CpResult<()> {
         let (visibility, grants) = Share::effect(&shares);
         let ts = self.next_ts().map_err(store_error)?;
-        self.write_access(ctx, d, visibility, grants, shares, ts, ts).map_err(store_error)
+        self.write_access(ctx, d, about, visibility, grants, shares, ts, ts).map_err(store_error)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -172,6 +177,7 @@ impl<B: Backend> Engine<B> {
         &self,
         ctx: &CallerContext,
         d: &Document,
+        about: Option<Document>,
         visibility: Visibility,
         grants: Vec<DocumentGrant>,
         shares: Vec<Share>,
@@ -180,8 +186,8 @@ impl<B: Backend> Engine<B> {
     ) -> StoreResult<()> {
         // A description says as much about a file as the file itself.
         let mut ts = ts;
-        if let Some(s) = self.description_of(ctx, d)? {
-            self.write_access(ctx, &s, visibility, grants.clone(), shares.clone(), decided, ts)?;
+        if let Some(s) = about {
+            self.write_access(ctx, &s, None, visibility, grants.clone(), shares.clone(), decided, ts)?;
             ts = self.next_ts()?;
         }
         let mut r = self.record_from_document(ctx, d, ts)?;
@@ -287,7 +293,8 @@ impl<B: Backend> Engine<B> {
         self.share_version(ctx, what, with, can_write, recursive, apply, None)
     }
 
-    /// Shares only what has not changed since `version`, which is the newest one of each document.
+    /// Shares only what has not changed since `version`, which is the newest one of the document. With
+    /// `<version>.<version>`, its description has not changed since the second one either.
     #[allow(clippy::too_many_arguments)]
     pub fn share_version(
         &self,
@@ -338,6 +345,10 @@ impl<B: Backend> Engine<B> {
         }
         let mut r = ShareReport::default();
         let (origin, docs) = self.covered(ctx, what, recursive, &mut r)?;
+        let (version, described) = match version.and_then(|v| v.split_once('.')) {
+            Some((file, about)) => (Some(file), Some(about)),
+            None => (version, None),
+        };
         newest(version, &docs)?;
         let start = Uri::parse(&origin).map(|u| u.ulid());
         for d in docs {
@@ -346,7 +357,12 @@ impl<B: Backend> Engine<B> {
                 r.skipped.push(Skipped { path: shown(&d), error: not_yours(&d, &Denial::NotVisible) });
                 continue;
             }
-            if let Err(e) = self.share_one(ctx, &d, with, can_write, if start == Some(d.uri.ulid()) { "" } else { &origin }, apply, &mut r) {
+            // What was compared is what is written, so nothing newer can come in between.
+            let about = self.description_of(ctx, &d).map_err(store_error)?;
+            if described.is_some_and(|v| v != version_of(about.as_ref())) {
+                return Err(stale(Some(&d.current_version_id)));
+            }
+            if let Err(e) = self.share_one(ctx, &d, about, with, can_write, if start == Some(d.uri.ulid()) { "" } else { &origin }, apply, &mut r) {
                 if !recursive || e.status == 500 {
                     return Err(e);
                 }
@@ -357,7 +373,17 @@ impl<B: Backend> Engine<B> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn share_one(&self, ctx: &CallerContext, d: &Document, with: &[Grantee], can_write: bool, via: &str, apply: bool, r: &mut ShareReport) -> CpResult<()> {
+    fn share_one(
+        &self,
+        ctx: &CallerContext,
+        d: &Document,
+        about: Option<Document>,
+        with: &[Grantee],
+        can_write: bool,
+        via: &str,
+        apply: bool,
+        r: &mut ShareReport,
+    ) -> CpResult<()> {
         may_share(ctx, &d.owner_id).map_err(|e| ControlPlaneError { error: not_yours(d, &e).boxed(), ..denied(&e) })?;
         self.no_unsaved_edits(d)?;
         let bytes = self.blobs.get(&d.blob_sha256).and_then(|b| b.ok_or(StoreError::NotFound)).map_err(store_error)?;
@@ -385,7 +411,7 @@ impl<B: Backend> Engine<B> {
         let (visibility, grants) = Share::effect(&shares);
         self.warn_unreachable(d, visibility, &grants, with, r);
         r.changed.push(item(d, visibility, &shares));
-        if apply { self.set_access(ctx, d, shares) } else { Ok(()) }
+        if apply { self.set_access(ctx, d, about, shares) } else { Ok(()) }
     }
 
     /// Sharing lifts one barrier. Others may remain, such as a missing domain.
@@ -479,7 +505,7 @@ impl<B: Backend> Engine<B> {
             } else {
                 r.changed.push(item(d, Share::effect(&left).0, &left));
                 if apply {
-                    self.set_access(ctx, d, left)?;
+                    self.set_access(ctx, d, self.description_of(ctx, d).map_err(store_error)?, left)?;
                 }
             }
         }
@@ -501,7 +527,7 @@ impl<B: Backend> Engine<B> {
             }
             r.changed.push(i);
             if apply {
-                self.set_access(ctx, d, left)?;
+                self.set_access(ctx, d, self.description_of(ctx, d).map_err(store_error)?, left)?;
             }
         }
         Ok(r)
@@ -539,7 +565,8 @@ impl Engine {
             let (grants, shares) = (self.store.grants(ctx, &d.uri)?, self.store.share_state(ctx, &d.uri)?);
             let ts = self.next_ts()?;
             let decided = self.store.decided_at(d.uri.ulid())?.unwrap_or(ts);
-            self.write_access(ctx, &d, d.visibility, grants, shares, decided, ts)?;
+            let about = self.description_of(ctx, &d)?;
+            self.write_access(ctx, &d, about, d.visibility, grants, shares, decided, ts)?;
             out.push(shown(&d));
         }
         Ok(out)

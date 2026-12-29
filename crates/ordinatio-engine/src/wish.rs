@@ -42,6 +42,10 @@ impl<B: Backend> Engine<B> {
         }
         let mut exact = vec![cmd.to_owned(), doc.uri.to_string()];
         if cmd == "restore" {
+            // Without its file, the description would get another address at each look.
+            if self.described(&doc.path).is_some() && self.subject_of(ctx, doc.clone()).map_err(store_error)?.uri == doc.uri {
+                return Err(refused("The file that it describes is not there. Ask for that one first."));
+            }
             let version = o.get("--version").unwrap_or(&doc.current_version_id).to_owned();
             if doc.deleted_at.is_none() && version == doc.current_version_id {
                 return Err(refused(format!("It is not deleted, so this would change nothing. For an older text, add --version from: ord log {}", doc.uri)));
@@ -109,7 +113,13 @@ impl<B: Backend> Engine<B> {
                 v.after.push(format!("Read by {}", share::readers_of(d, i.visibility, &i.shared_with)));
                 v.after.extend(r.warnings.iter().map(|w| reveal(&format!("{} {}", w.what, w.why))));
                 let mut text = shown(&self.whole_text(ctx, d)?);
-                if let Some(s) = self.description_of(ctx, d).map_err(store_error)? {
+                let about = self.description_of(ctx, d).map_err(store_error)?;
+                if self.is_asset(&d.path) {
+                    // Both are shared, so the command holds on to what was shown of both.
+                    let with = share::version_of(about.as_ref());
+                    command.last_mut().into_iter().for_each(|c| *c = format!("{c}.{with}"));
+                }
+                if let Some(s) = about {
                     v.about.push(format!("{} (goes with it)", reveal(&views::full_path(&s))));
                     text = format!("{text}\n\nIts description:\n\n{}", shown(&self.whole_text(ctx, &s)?));
                 }
@@ -164,7 +174,8 @@ impl<B: Backend> Engine<B> {
         Ok(match &p.wish {
             Wish::Accept(a) => a.into.as_ref().is_some_and(guarded),
             Wish::Restore { version } if *version != p.doc.current_version_id => {
-                let old = self.blobs.get(&self.old_blob(ctx, &p.doc, version)?).map_err(store_error)?.unwrap_or_default();
+                // A text that cannot be read counts as guarded, and does not hide the other requests.
+                let old = self.old_blob(ctx, &p.doc, version).ok().and_then(|sha| self.blobs.get(&sha).ok()?).unwrap_or_default();
                 // An agent does not hear what an older version said about itself.
                 ctx.kind != PrincipalKind::Human
                     || peek(&old, "model_policy").and_then(|v| v.scalar()).as_deref() != Some(&ModelPolicy::ApprovedCloud.to_string())

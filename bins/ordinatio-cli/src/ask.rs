@@ -346,6 +346,7 @@ mod tests {
             &["promote".into(), "~/a.md".into()],
             &["purge".into(), "~/a.md".into(), "--confirm".into(), "--version".into(), "x".into()],
             &["purge".into(), good.command[1].clone(), "--confirm".into()],
+            &["share".into(), good.command[1].clone(), "--with".into(), "link".into(), "--version".into(), "x".into()],
             &["share".into(), good.command[1].clone(), "--link".into(), "--version".into(), "x".into()],
             &["action".into(), "x".into()],
         ] {

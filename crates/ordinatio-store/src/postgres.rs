@@ -1029,12 +1029,16 @@ impl PostgresStore {
     }
 
     /// Erases a document with all its versions. Only the fact that it existed remains.
-    pub fn purge(&self, uri: &Uri, now: Timestamp, audit: &AuditEntry<'_>) -> Res<bool> {
+    /// `version` is the newest one that the caller knows of, so that nothing newer goes with it.
+    pub fn purge(&self, uri: &Uri, version: &str, now: Timestamp, audit: &AuditEntry<'_>) -> Res<bool> {
         self.maintain(|c| {
             let sql = format!("SELECT {} FROM documents WHERE uri = $1 FOR UPDATE", doc_cols());
             let Some(d) = c.query(&sql, &[t(uri)])?.into_iter().next().map(doc_from).transpose()? else { return Ok(false) };
             if d.legal_hold {
                 return Err(StoreError::Denied("the document is on legal hold".into()));
+            }
+            if d.current_version_id != version {
+                return Err(StoreError::Conflict { current: Some(d.current_version_id) });
             }
             c.execute("DELETE FROM documents WHERE uri = $1", &[t(uri)])?;
             c.execute("UPDATE events SET path = '' WHERE uri = $1", &[t(uri)])?;

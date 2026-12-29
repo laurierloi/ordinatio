@@ -365,6 +365,24 @@ fn an_agent_asks_to_bring_something_back() {
         let t = l.ok(a);
         assert!(!t.contains("Guarded") && !t.contains("To run exactly this"), "{t}");
     }
+    // An old text that is damaged stops its own request, and no other.
+    let other = l.ask(&["share", "work/o.md", "--with", "user:guest"]);
+    let holds = |p: &Path| fs::read(p).is_ok_and(|b| String::from_utf8_lossy(&b).contains("Guarded words."));
+    let mut dirs = vec![l.0.join("sync/.ordinatio")];
+    let mut damaged = 0;
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(d).unwrap().flatten().map(|e| e.path()) {
+            if e.is_dir() {
+                dirs.push(e);
+            } else if holds(&e) {
+                fs::write(&e, "x").unwrap();
+                damaged += 1;
+            }
+        }
+    }
+    assert_eq!(damaged, 1);
+    assert!(l.ok(&["approve"]).contains(&other) && l.ok(&["digest"]).contains(&other));
+    assert!(l.shown(&r).1.is_empty());
 }
 
 /// Whoever says yes sees the whole text, and who could read it before and after.
@@ -432,8 +450,33 @@ fn an_agent_asks_to_share() {
     ] {
         assert!(t.contains(want), "{want}\n{t}");
     }
+    // What the description says is part of what was shown, for the command as well.
+    let both = t.split(" --version ").nth(1).unwrap().split_whitespace().next().unwrap().to_owned();
+    let about = "sync/files/work/assets/a.png.meta.yaml";
+    l.write(about, &l.read(about).replace("Guests", "Hosts"));
+    l.ok(&["sync"]);
+    l.no(&["share", "work/assets/a.png", "--version", &both], "newer version");
+    l.no(&["approve", &r, "--version", &version], "not what was shown");
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("| title: Hosts of the party"), "{t}");
     l.ok(&["approve", &r, "--version", &version]);
-    // A secret is not shared, and no approval is spent on it.
+    assert!(l.read(about).contains("visibility: shared"));
+
+    // A description without its file has no address that a person could read about.
+    for f in [about, "sync/files/work/assets/a.png"] {
+        fs::remove_file(l.0.join(f)).unwrap();
+    }
+    l.ok(&["sync"]);
+    let back = |what: &str| l.ord(&["request", "x", "--as", "agent:helper", "--", "restore", what]);
+    assert!(back("work/assets/a.png.meta.yaml").1.contains("Ask for that one first"));
+    for f in ["work/assets/a.png", "work/assets/a.png.meta.yaml"] {
+        let (c, t) = back(f);
+        assert_eq!(c, 0, "{t}");
+        let r = t.trim_end().rsplit(' ').next().unwrap().to_owned();
+        let version = l.shown(&r).1;
+        l.ok(&["approve", &r, "--version", &version]);
+    }
+    assert!(l.read(about).contains("Hosts"));
     l.ok(&["fsck"]);
 }
 

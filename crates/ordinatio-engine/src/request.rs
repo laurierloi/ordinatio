@@ -66,7 +66,7 @@ impl RequestView {
         let words = match &self.command[..] {
             [a, _, ..] if a == "action" => self.program.is_some(),
             [cmd, uri, rest @ ..] => {
-                let whole = |o: Options<'_>| cmd == "promote" || o.has("--version");
+                let whole = |o: Options<'_>| cmd == "promote" || o.has("--version") && !o.all(WITH).contains(&"link");
                 Uri::parse(uri).is_some() && self.program.is_none() && options(cmd, rest).is_ok_and(whole)
             }
             _ => false,

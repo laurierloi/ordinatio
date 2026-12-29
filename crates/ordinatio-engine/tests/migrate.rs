@@ -302,6 +302,10 @@ fn care_of_a_team_database() {
     l.e.store.set_legal_hold(&c.uri, true, &entry("legal_hold")).unwrap();
     assert!(l.e.purge(&admin, "work/c.md", None).is_err(), "a legal hold comes first");
     l.e.store.set_legal_hold(&c.uri, false, &entry("legal_hold")).unwrap();
+    // Nothing newer goes with it, also if someone saved after the check.
+    assert_eq!(l.e.purge(&admin, "work/c.md", Some(&c.version_id)).unwrap_err().status, 409);
+    let late = l.e.store.purge(&c.uri, &c.version_id, l.e.now(), &entry("hard_purge"));
+    assert!(matches!(late, Err(StoreError::Conflict { .. })) && l.text("work/c.md").contains("two"), "{late:?}");
     l.e.purge(&admin, "work/c.md", None).unwrap();
     assert!(matches!(look(&c.uri), UriLookup::Tombstoned(t) if t.title.is_none() && t.last_blob_sha256.is_none() && t.author_id.is_none()));
     let ev = l.e.store.list_events_since(&l.ctx(&me), &[], 0, l.e.now()).unwrap();

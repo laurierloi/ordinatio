@@ -341,7 +341,7 @@ impl Engine {
             if differ && when[0] > when[1] {
                 let ts = self.next_ts()?;
                 let grants = self.store.grants(ctx, &a.uri)?;
-                self.write_access(ctx, &s, a.visibility, grants, of_file, when[0].unwrap_or(ts), ts)?;
+                self.write_access(ctx, &s, None, a.visibility, grants, of_file, when[0].unwrap_or(ts), ts)?;
                 out.push(format!("{}/{}", s.domain, s.path));
             }
             let from_text = differ && when[0] <= when[1];

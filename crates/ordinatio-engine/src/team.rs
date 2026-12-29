@@ -151,7 +151,7 @@ impl TeamEngine {
             details: "{}",
             at: now,
         };
-        self.store.purge(&d.uri, now, &entry).map_err(store_error)?;
+        self.store.purge(&d.uri, &d.current_version_id, now, &entry).map_err(store_error)?;
         for s in shas {
             self.store.if_unused(&s, || self.blobs.delete(&s)).map_err(store_error)?;
         }

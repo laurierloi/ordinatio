@@ -300,7 +300,7 @@ impl<B: Backend> Engine<B> {
         Ok(self.save(ctx, &d.domain, &shown, &t, Some(&d.current_version_id), SaveOptions::default())?.response)
     }
 
-    /// Who may put a legal hold on a document, and the entry for the log.
+    /// Whether the caller may erase a document now.
     pub(crate) fn may_purge(&self, ctx: &CallerContext, d: &Document) -> CpResult<()> {
         let mut seen = d.clone();
         seen.deleted_at = None;
@@ -317,6 +317,7 @@ impl<B: Backend> Engine<B> {
         Ok(())
     }
 
+    /// Who may put a legal hold on a document, and the entry for the log.
     pub(crate) fn may_hold(&self, ctx: &CallerContext, what: &str) -> CpResult<Document> {
         let d = self.find(ctx, what)?;
         let grants = self.store.grants(ctx, &d.uri).map_err(store_error)?;
