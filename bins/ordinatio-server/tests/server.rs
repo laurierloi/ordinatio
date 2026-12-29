@@ -384,6 +384,16 @@ fn a_slice_is_a_wall() {
     for into in [&["--into", "work/session/out.md"][..], &["--into=work/session/out.md"], &["--into", text(&outside, "uri")]] {
         assert_eq!(status(ask(into)), 404, "{into:?}");
     }
+    // The same holds for documents that were deleted.
+    for d in [&inside, &outside] {
+        let d = whole.get("/v1/documents", &[("what", text(d, "uri"))]).unwrap().get("document").unwrap().clone();
+        me.post("/v1/documents/delete", &obj(vec![("uri", s(text(&d, "uri"))), ("base_version_id", s(text(&d, "current_version_id")))])).unwrap();
+    }
+    let back = |x: &str| a.post("/v1/requests", &obj(vec![("why", s("x")), ("command", ["restore", x].map(str::to_owned).to_vec().to_json())]));
+    back("work/in.md").unwrap();
+    for x in ["work/session/out.md", text(&outside, "uri")] {
+        assert_eq!(status(back(x)), 404, "{x}");
+    }
     // Whatever looks at the whole instance is closed.
     for (m, p) in [
         ("GET", "/v1/digest"),

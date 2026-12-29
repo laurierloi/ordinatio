@@ -3,7 +3,7 @@
 
 use crate::maintain::{Finding, Severity};
 use crate::*;
-use ordinatio_policy::{Action, authorize, may_share};
+use ordinatio_policy::may_share;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The server side. `machine` names this server in records.
@@ -17,6 +17,7 @@ impl Backend for Team {
     type Store = PostgresStore;
     type Blobs = Box<dyn BlobStore>;
     type Guard = ();
+    const ERASES: bool = true;
 
     /// Writers do not wait for each other: the database refuses a stale base version.
     fn guard(&self) -> StoreResult<()> {
@@ -127,25 +128,17 @@ impl TeamEngine {
     }
 
     /// Erases a document and its history for good (FR-32). The caller must ask the
-    /// person first; nothing can bring it back.
-    pub fn purge(&self, ctx: &CallerContext, what: &str) -> CpResult<Uri> {
+    /// person first; nothing can bring it back. With `version`, only if that is the newest.
+    pub fn purge(&self, ctx: &CallerContext, what: &str, version: Option<&str>) -> CpResult<Uri> {
         let now = self.now();
         let d = match Uri::parse(what) {
             Some(u) => self.store.any(ctx, &u.to_string()).map_err(store_error)?,
             None => None,
         };
         let d = d.map_or_else(|| self.find(ctx, what), Ok)?;
-        let mut seen = d.clone();
-        seen.deleted_at = None;
-        let grants = self.store.grants(ctx, &d.uri).map_err(store_error)?;
-        authorize(ctx, &seen, &grants, Action::HardDelete, now).map_err(|e| denied(&e))?;
-        if d.legal_hold {
-            return Err(unprocessable(
-                "LegalHold",
-                format!("`{}` was not erased.", d.path),
-                "It is on legal hold.",
-                format!("When the hold may end: ord hold {} --off", d.uri),
-            ));
+        self.may_purge(ctx, &d)?;
+        if version.is_some_and(|v| v != d.current_version_id) {
+            return Err(stale(Some(&d.current_version_id)));
         }
         let shas: BTreeSet<String> = self.store.versions(ctx, &d.uri).map_err(store_error)?.into_iter().map(|v| v.blob_sha256).collect();
         let uri = d.uri.to_string();
@@ -158,7 +151,7 @@ impl TeamEngine {
             details: "{}",
             at: now,
         };
-        self.store.purge(&d.uri, now, &entry).map_err(store_error)?;
+        self.store.purge(&d.uri, &d.current_version_id, now, &entry).map_err(store_error)?;
         for s in shas {
             self.store.if_unused(&s, || self.blobs.delete(&s)).map_err(store_error)?;
         }

@@ -300,6 +300,23 @@ impl<B: Backend> Engine<B> {
         Ok(self.save(ctx, &d.domain, &shown, &t, Some(&d.current_version_id), SaveOptions::default())?.response)
     }
 
+    /// Whether the caller may erase a document now.
+    pub(crate) fn may_purge(&self, ctx: &CallerContext, d: &Document) -> CpResult<()> {
+        let mut seen = d.clone();
+        seen.deleted_at = None;
+        let grants = self.store.grants(ctx, &d.uri).map_err(store_error)?;
+        authorize(ctx, &seen, &grants, Action::HardDelete, self.now()).map_err(|e| denied(&e))?;
+        if d.legal_hold {
+            return Err(unprocessable(
+                "LegalHold",
+                format!("`{}` was not erased.", d.path),
+                "It is on legal hold.",
+                format!("When the hold may end: ord hold {} --off", d.uri),
+            ));
+        }
+        Ok(())
+    }
+
     /// Who may put a legal hold on a document, and the entry for the log.
     pub(crate) fn may_hold(&self, ctx: &CallerContext, what: &str) -> CpResult<Document> {
         let d = self.find(ctx, what)?;

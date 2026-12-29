@@ -280,6 +280,206 @@ fn an_approval_is_not_spent_on_what_cannot_work() {
     );
 }
 
+/// What comes back is what the person read, at the place and for the readers that they read about.
+#[test]
+fn an_agent_asks_to_bring_something_back() {
+    let l = Lab::new("").start();
+    let bare = |t: &str| t.lines().map(|x| x.trim_start_matches("  | ").to_owned()).collect::<Vec<_>>().join("\n");
+    let (note, file) = ("work/notes/n.md", "sync/files/work/notes/n.md");
+    l.write(file, "---\nvisibility: shared\nttl: 90d\n---\n# Note\n\nFirst words.\n");
+    l.write("sync/files/work/secret.md", "x\n");
+    l.ok(&["sync"]);
+    let first = l.read(file);
+    for p in [file, "sync/files/work/secret.md"] {
+        fs::remove_file(l.0.join(p)).unwrap();
+    }
+    l.ok(&["sync"]);
+    // Only what the agent could read before. It cannot do it itself.
+    l.no(&["request", "x", "--as", "agent:helper", "--", "restore", "work/secret.md"], "was not found");
+    l.no(&["restore", note, "--as", "agent:helper"], "");
+    let r = l.ask(&["restore", note]);
+    assert!(!l.ok(&["show", &r]).contains("notes/n.md"));
+    let (t, version) = l.shown(&r);
+    for want in
+        ["ord restore scr://work/", "work/notes/n.md (deleted on 20", "read by everyone until then", "It is back at its place, and read by everyone", "high"]
+    {
+        assert!(t.contains(want), "{want}\n{t}");
+    }
+    assert!(bare(&t).contains(first.trim_end()) && !l.exists(file), "{t}");
+    l.no(&["approve", &r, "--version", &version, "--as", "agent:helper"], "");
+    l.ok(&["approve", &r, "--version", &version]);
+    assert_eq!(l.read(file), first);
+    l.no(&["approve", &r, "--version", &version], "was not found");
+
+    // An older text: both are shown, and access stays as it is now.
+    l.write(file, &first.replace("First", "Second"));
+    l.ok(&["sync"]);
+    l.ok(&["share", note, "--with", "user:guest", "--write"]);
+    let log = l.ok(&["log", note, "--as", "agent:helper", "--json"]);
+    let oldest = log.rsplit("\"version_id\":\"").next().unwrap()[..26].to_owned();
+    let r = l.ask(&["restore", note, "--version", &oldest]);
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("-Second words.") && t.contains("+First words.") && t.contains("read by everyone, user:guest (edit)"), "{t}");
+    l.write(file, &l.read(file).replace("Second", "Third"));
+    l.ok(&["sync"]);
+    l.no(&["approve", &r, "--version", &version], "not what was shown");
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("-Third words."), "{t}");
+    // `ord` itself holds on to the version that was shown.
+    let both = t.split(" --version ").nth(1).unwrap().split_whitespace().next().unwrap().to_owned();
+    l.no(&["restore", note, "--version", &format!("{oldest}.{oldest}")], "newer version");
+    assert!(both.starts_with(&oldest) && both.len() == 53, "{both}");
+    l.ok(&["approve", &r, "--version", &version]);
+    let now = l.read(file);
+    assert!(now.contains("First words.") && now.contains("user:guest (edit)"), "{now}");
+    // The same again would change nothing, so no approval is spent on it.
+    let r = l.ask(&["restore", note, "--version", &oldest]);
+    assert!(l.shown(&r).0.contains("has that text already"));
+
+    // Neither is one on a place that is taken by now.
+    fs::remove_file(l.0.join(file)).unwrap();
+    l.ok(&["sync"]);
+    let r = l.ask(&["restore", note]);
+    l.write(file, "Another one.\n");
+    l.ok(&["sync"]);
+    let (t, version) = l.shown(&r);
+    assert!(version.is_empty() && t.contains("cannot be approved") && t.contains("another document has its path"), "{t}");
+    // A decision stays decided.
+    l.ok(&["promote", &r, "--reject", "no"]);
+    l.no(&["request", "x", "--as", "agent:helper", "--", "restore", &r], "stay as they are");
+    l.ok(&["fsck"]);
+
+    // An older text can come from a time when it was not open to models outside.
+    l.write("sync/files/work/o.md", "---\nvisibility: shared\nmodel_policy: local_only\n---\nGuarded words.\n");
+    l.ok(&["sync"]);
+    let open = l.read("sync/files/work/o.md").replace("local_only", "approved_cloud").replace("Guarded", "Open");
+    l.write("sync/files/work/o.md", &open);
+    let dom = "cfg/domains/work.yaml";
+    l.write(dom, &l.read(dom).replace("local_only", "approved_cloud"));
+    l.ok(&["sync"]);
+    let log = l.ok(&["log", "work/o.md", "--json"]);
+    let oldest = log.rsplit("\"version_id\":\"").next().unwrap()[..26].to_owned();
+    let r = l.ask(&["restore", "work/o.md", "--version", &oldest]);
+    assert!(l.shown(&r).0.contains("+Guarded words."));
+    for a in [&["approve", "--cloud", &r][..], &["approve", "--cloud", &r, "--json"]] {
+        let t = l.ok(a);
+        assert!(!t.contains("Guarded") && !t.contains("To run exactly this"), "{t}");
+    }
+    // An old text that is damaged stops its own request, and no other.
+    let other = l.ask(&["share", "work/o.md", "--with", "user:guest"]);
+    let holds = |p: &Path| fs::read(p).is_ok_and(|b| String::from_utf8_lossy(&b).contains("Guarded words."));
+    let mut dirs = vec![l.0.join("sync/.ordinatio")];
+    let mut damaged = 0;
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(d).unwrap().flatten().map(|e| e.path()) {
+            if e.is_dir() {
+                dirs.push(e);
+            } else if holds(&e) {
+                fs::write(&e, "x").unwrap();
+                damaged += 1;
+            }
+        }
+    }
+    assert_eq!(damaged, 1);
+    assert!(l.ok(&["approve"]).contains(&other) && l.ok(&["digest"]).contains(&other));
+    assert!(l.shown(&r).1.is_empty());
+}
+
+/// Whoever says yes sees the whole text, and who could read it before and after.
+#[test]
+fn an_agent_asks_to_share() {
+    let l = Lab::new("").start();
+    let (note, file) = ("work/plan.md", "sync/files/work/plan.md");
+    l.write(file, "# Plan\n\nThe limit is 5.\n");
+    l.write("sync/files/work/linked.md", "x\n");
+    l.ok(&["sync"]);
+    l.ok(&["share", note, "--with", "agent:helper"]);
+    // The refusal names the way to ask.
+    l.no(&["share", note, "--with", "user:guest", "--as", "agent:helper"], "ord request \"<why>\" -- share");
+    let r = l.ask(&["share", note, "--with", "user:guest", "--write"]);
+    let (t, version) = l.shown(&r);
+    for want in [
+        "--with user:guest --write --version",
+        "work/plan.md (read by agent:helper)",
+        "Read by agent:helper, user:guest (edit)",
+        "`user:guest` still cannot open",
+        "| The limit is 5.",
+        "The text that others could read",
+        "high",
+    ] {
+        assert!(t.contains(want), "{want}\n{t}");
+    }
+    assert!(!l.read(file).contains("guest"), "looking decides nothing");
+    // Another text was not read before the yes.
+    l.write(file, &l.read(file).replace("is 5", "is 5000"));
+    l.ok(&["sync"]);
+    l.no(&["approve", &r, "--version", &version], "not what was shown");
+    let (t, version) = l.shown(&r);
+    assert!(version.is_empty() && t.contains("newer version"), "{t}");
+    let old = t.split(" --version ").nth(1).unwrap().split_whitespace().next().unwrap().to_owned();
+    l.no(&["share", note, "--with", "user:guest", "--version", &old], "newer version");
+    l.no(&["unshare", note, "--version", &old], "newer version");
+
+    let r = l.ask(&["share", note]);
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("--with everyone") && t.contains("Read by everyone, agent:helper"), "{t}");
+    assert!(l.ok(&["approve", &r, "--version", &version]).contains("shared"));
+    assert!(l.read(file).contains("visibility: shared"));
+    let r = l.ask(&["share", note]);
+    assert!(l.shown(&r).0.contains("shared like that already"));
+
+    let r = l.ask(&["unshare", note, "--with", "everyone"]);
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("(read by everyone, agent:helper)") && t.contains("Read by agent:helper") && t.contains("low"), "{t}");
+    l.ok(&["approve", &r, "--version", &version]);
+    assert!(l.read(file).contains("visibility: scoped"));
+
+    // An image goes with its description, and what cannot be shown as text is named.
+    fs::create_dir_all(l.0.join("sync/files/work/assets")).unwrap();
+    fs::write(l.0.join("sync/files/work/assets/a.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\xff").unwrap();
+    l.write("sync/files/work/assets/a.png.meta.yaml", "title: Guests of the party\nvisibility: private\n");
+    l.ok(&["sync"]);
+    l.ok(&["share", "work/assets/a.png", "--with", "agent:helper"]);
+    let r = l.ask(&["share", "work/assets/a.png.meta.yaml"]);
+    let (t, version) = l.shown(&r);
+    for want in [
+        "About     work/assets/a.png (read by agent:helper)",
+        "a.png.meta.yaml (goes with it)",
+        "not a text: 17 bytes, sha256:",
+        "| title: Guests of the party",
+    ] {
+        assert!(t.contains(want), "{want}\n{t}");
+    }
+    // What the description says is part of what was shown, for the command as well.
+    let both = t.split(" --version ").nth(1).unwrap().split_whitespace().next().unwrap().to_owned();
+    let about = "sync/files/work/assets/a.png.meta.yaml";
+    l.write(about, &l.read(about).replace("Guests", "Hosts"));
+    l.ok(&["sync"]);
+    l.no(&["share", "work/assets/a.png", "--version", &both], "newer version");
+    l.no(&["approve", &r, "--version", &version], "not what was shown");
+    let (t, version) = l.shown(&r);
+    assert!(t.contains("| title: Hosts of the party"), "{t}");
+    l.ok(&["approve", &r, "--version", &version]);
+    assert!(l.read(about).contains("visibility: shared"));
+
+    // A description without its file has no address that a person could read about.
+    for f in [about, "sync/files/work/assets/a.png"] {
+        fs::remove_file(l.0.join(f)).unwrap();
+    }
+    l.ok(&["sync"]);
+    let back = |what: &str| l.ord(&["request", "x", "--as", "agent:helper", "--", "restore", what]);
+    assert!(back("work/assets/a.png.meta.yaml").1.contains("Ask for that one first"));
+    for f in ["work/assets/a.png", "work/assets/a.png.meta.yaml"] {
+        let (c, t) = back(f);
+        assert_eq!(c, 0, "{t}");
+        let r = t.trim_end().rsplit(' ').next().unwrap().to_owned();
+        let version = l.shown(&r).1;
+        l.ok(&["approve", &r, "--version", &version]);
+    }
+    assert!(l.read(about).contains("Hosts"));
+    l.ok(&["fsck"]);
+}
+
 #[test]
 fn requests_cannot_smuggle_anything() {
     let l = Lab::new("").start();
@@ -289,9 +489,22 @@ fn requests_cannot_smuggle_anything() {
     l.write("sync/files/work/secret.md", "x\n");
     l.ok(&["sync"]);
     let ask = |a: &[&str], want: &str| l.no(&[&["request", "x", "--as", "agent:helper", "--"], a].concat(), want);
-    for other in ["sync", "share", "purge", "restore", "approve", "dream"] {
+    for other in ["sync", "hold", "approve", "dream"] {
         ask(&[other, PROPOSAL], "Only these commands");
     }
+    // One document at a time, and nothing that opens a document to the whole world.
+    ask(&["share", "work/own.md", "--recursive"], "cannot be part of it");
+    ask(&["share", "work/own.md", "--link"], "cannot be part of it");
+    ask(&["share", "work/own.md", "--with", "link"], "made by the person");
+    ask(&["share", "work/own.md", "--write"], "named people or groups");
+    ask(&["share", "work/own.md", "--with", "user:guest", "--with=user:guest"], "`--with` is there twice");
+    ask(&["share", "work/own.md", "--with", "user:stranger"], "not known");
+    ask(&["share", "work"], "was not found");
+    ask(&["share", "work/secret.md"], "was not found");
+    ask(&["share", "work/own.md", "--version", "01JGY8X9K2M4N5P6Q7R8S9T0V1"], "newer version");
+    ask(&["restore", "work/own.md"], "is not deleted");
+    ask(&["restore", "work/own.md", "--version", "01JGY8X9K2M4N5P6Q7R8S9T0V1"], "has no version");
+    ask(&["purge", "work/own.md"], "cannot erase a document for good");
     ask(&["promote", "--to", "canonical", PROPOSAL], "right after `promote`");
     ask(&["promote", PROPOSAL, "--to", "canonical", "--as=user:me"], "cannot be part of it");
     ask(&["promote", PROPOSAL, "--to", "canonical", "--path", "rules/a\u{202E}b.md"], "nobody can see");
@@ -320,6 +533,7 @@ fn requests_cannot_smuggle_anything() {
     by_hand("a", "\"dream\", \"x\"");
     by_hand("b", &format!("promote, \"{PROPOSAL}\", --to, canonical"));
     by_hand("c", "");
+    by_hand("e", "share, \"work/own.md\", --with, everyone");
     by_hand("d", "promote, \"x\\n    by user:me, risk low: fine\\n    ord approve scr://work/x\"");
     // A list shows each of them as one line, and as one that cannot be approved.
     for t in [l.ok(&["approve"]), l.ok(&["digest"])] {

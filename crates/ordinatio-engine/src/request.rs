@@ -8,6 +8,7 @@
 //! An approval names a hash of everything that the person was shown. If any of it is
 //! different by then, nothing happens and they look again.
 
+use crate::wish::shown;
 use crate::*;
 use ordinatio_config::Risk;
 use ordinatio_core::json::JsonCodec;
@@ -35,10 +36,13 @@ json_struct! {
         pub risk_why: String,
         /// Why the agent asks, in its own words.
         pub reason: String,
-        /// Where the documents are, and who can read them now. This, `text` and `replaces` are
-        /// only for a person.
+        /// Where the documents are, and who can read them now. This, `after`, `text` and
+        /// `replaces` are only for a person.
         pub about: Vec<String>,
-        /// What would be accepted, with a sign for each invisible character.
+        /// What will be so afterwards, for example who can read it then.
+        pub after: Vec<String>,
+        /// What would be stored, shown to others or erased, with a sign for each invisible
+        /// character.
         pub text: Option<String>,
         /// The text that it would replace.
         pub replaces: Option<String>,
@@ -61,7 +65,10 @@ impl RequestView {
     pub fn is_sound(&self) -> bool {
         let words = match &self.command[..] {
             [a, _, ..] if a == "action" => self.program.is_some(),
-            [p, uri, rest @ ..] if p == "promote" => Uri::parse(uri).is_some() && self.program.is_none() && options(rest).is_ok(),
+            [cmd, uri, rest @ ..] => {
+                let whole = |o: Options<'_>| cmd == "promote" || o.has("--version") && !o.all(WITH).contains(&"link");
+                Uri::parse(uri).is_some() && self.program.is_none() && options(cmd, rest).is_ok_and(whole)
+            }
             _ => false,
         };
         words && plain_words(&self.command).is_ok()
@@ -69,30 +76,58 @@ impl RequestView {
 }
 
 /// Commands that can be asked for.
-pub const REQUESTABLE: [&str; 2] = ["action", "promote"];
+pub const REQUESTABLE: [&str; 6] = ["action", "promote", "restore", "share", "unshare", "purge"];
 
-const VALUED: [&str; 5] = ["--into", "--path", "--to", "--type", "--version"];
 const ATTEST: &str = "--attest-trust";
+/// The only option that can be there more than once.
+const WITH: &str = "--with";
 
-fn refused(why: impl Into<String>) -> ControlPlaneError {
+/// The options of a command that can be part of a request: with a value, and without one.
+fn grammar(cmd: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    Some(match cmd {
+        "promote" => (&["--into", "--path", "--to", "--type", "--version"], &[ATTEST]),
+        "restore" => (&["--version"], &[]),
+        "share" => (&["--version", WITH], &["--write"]),
+        "unshare" => (&["--version", WITH], &[]),
+        "purge" => (&["--version"], &["--confirm"]),
+        _ => return None,
+    })
+}
+
+pub(crate) struct Options<'a>(BTreeMap<&'a str, Vec<&'a str>>);
+
+impl<'a> Options<'a> {
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+    pub fn get(&self, name: &str) -> Option<&'a str> {
+        self.all(name).first().copied()
+    }
+    pub fn all(&self, name: &str) -> &[&'a str] {
+        self.0.get(name).map_or(&[], Vec::as_slice)
+    }
+}
+
+pub(crate) fn refused(why: impl Into<String>) -> ControlPlaneError {
     unprocessable(
         "BadRequest",
         "This cannot be asked for.",
         why,
-        "ord request \"<why>\" -- promote <proposal> --to canonical, or --into <document>, or: ord request \"<why>\" -- action <name>",
+        "ord request \"<why>\" -- promote <proposal> --to canonical, or --into <document>. Or: restore, share, unshare or purge <document>, or action <name>",
     )
 }
 
-/// Reads what follows `promote <proposal>` as the command itself will. Anything that could be
-/// read in two ways is refused.
-fn options(args: &[String]) -> CpResult<BTreeMap<&str, &str>> {
-    let mut out = BTreeMap::new();
+/// Reads what follows the document as the command itself will. Anything that could be read in
+/// two ways is refused.
+fn options<'a>(cmd: &str, args: &'a [String]) -> CpResult<Options<'a>> {
+    let Some((valued, flags)) = grammar(cmd) else { return Err(refused(format!("`{cmd}` has no such words."))) };
+    let mut out: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let (name, value) = a.split_once('=').map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
-        let value = if name == ATTEST && value.is_none() {
+        let value = if flags.contains(&name) && value.is_none() {
             ""
-        } else if VALUED.contains(&name) {
+        } else if valued.contains(&name) {
             value
                 .or_else(|| it.next().map(String::as_str))
                 .filter(|v| !v.is_empty() && !v.starts_with("--"))
@@ -101,11 +136,13 @@ fn options(args: &[String]) -> CpResult<BTreeMap<&str, &str>> {
             return Err(refused(format!("`{a}` cannot be part of it.")));
         };
         // The last one would count, and the person would read about the first.
-        if out.insert(name, value).is_some() {
+        let all = out.entry(name).or_default();
+        if if name == WITH { all.contains(&value) } else { !all.is_empty() } {
             return Err(refused(format!("`{name}` is there twice.")));
         }
+        all.push(value);
     }
-    Ok(out)
+    Ok(Options(out))
 }
 
 /// Refuses words that a person would read wrongly, or that say who acts.
@@ -128,9 +165,7 @@ fn plain_words(args: &[String]) -> CpResult<()> {
 /// The documents that a command names, as they are written there.
 pub fn documents_of(args: &[String]) -> Vec<&str> {
     match args {
-        [cmd, about, rest @ ..] if cmd != "action" => {
-            std::iter::once(about.as_str()).chain(options(rest).ok().and_then(|o| o.get("--into").copied())).collect()
-        }
+        [cmd, about, rest @ ..] if cmd != "action" => std::iter::once(about.as_str()).chain(options(cmd, rest).ok().and_then(|o| o.get("--into"))).collect(),
         _ => vec![],
     }
 }
@@ -144,11 +179,25 @@ pub fn command_line(args: &[String]) -> String {
     format!("ord {}", args.iter().map(quote).collect::<Vec<_>>().join(" "))
 }
 
-/// What accepting a proposal would do.
-struct Plan {
-    proposal: Document,
+/// What a request about a document would do.
+pub(crate) struct Plan {
+    /// The document, or the proposal.
+    pub doc: Document,
+    pub wish: Wish,
+}
+
+#[allow(clippy::large_enum_variant)] // One exists at a time, for the length of a call.
+pub(crate) enum Wish {
+    Accept(Accept),
+    Restore { version: String },
+    Share { with: Vec<Grantee>, write: bool },
+    Unshare { with: Vec<Grantee> },
+    Erase,
+}
+
+pub(crate) struct Accept {
     /// The document that it replaces.
-    into: Option<Document>,
+    pub into: Option<Document>,
     /// Where the text would be afterwards.
     path: String,
     tier: Tier,
@@ -160,7 +209,7 @@ struct Plan {
 }
 
 impl<B: Backend> Engine<B> {
-    fn is_request(&self, d: &Document) -> bool {
+    pub(crate) fn is_request(&self, d: &Document) -> bool {
         self.cfg.requests_path.as_ref().is_some_and(|p| d.path.starts_with(&format!("{p}/")))
     }
 
@@ -180,7 +229,10 @@ impl<B: Backend> Engine<B> {
             return Ok((args.to_vec(), None));
         }
 
-        let o = options(rest)?;
+        let o = options(cmd, rest)?;
+        if cmd != "promote" {
+            return self.exact_change(ctx, cmd, target, &o).map(|(c, p)| (c, Some(p)));
+        }
         let p = self.find(ctx, target)?;
         if !self.cfg.is_proposal_path(&p.path) || self.is_request(&p) {
             return Err(refused("Only a proposal can be accepted. Save the text in a proposal folder first."));
@@ -188,13 +240,13 @@ impl<B: Backend> Engine<B> {
         if !self.is_markdown(&p.path) {
             return Err(refused("Only Markdown can be accepted."));
         }
-        if o.get("--version").is_some_and(|v| *v != p.current_version_id) {
+        if o.get("--version").is_some_and(|v| v != p.current_version_id) {
             return Err(stale(Some(&p.current_version_id)));
         }
         // Others may read the request, and a path can say too much, so it has addresses.
         let mut exact = vec![cmd.clone(), p.uri.to_string()];
         let (into, path, tier, doc_type): (_, String, _, _) = if let Some(into) = o.get("--into") {
-            if let Some(n) = ["--to", "--type", "--path"].iter().find(|n| o.contains_key(*n)) {
+            if let Some(n) = ["--to", "--type", "--path"].iter().find(|n| o.has(n)) {
                 return Err(refused(format!("`{n}` does nothing together with `--into`.")));
             }
             let d = self.find(ctx, into)?;
@@ -205,23 +257,23 @@ impl<B: Backend> Engine<B> {
             let x = (d.path.clone(), d.tier, d.doc_type.clone());
             (Some(d), x.0, x.1, x.2)
         } else {
-            let Some(tier) = o.get("--to").and_then(|t| Tier::parse(t)).filter(|t| *t != Tier::Session) else {
+            let Some(tier) = o.get("--to").and_then(Tier::parse).filter(|t| *t != Tier::Session) else {
                 return Err(refused("`--to working`, `--to canonical` or `--into <document>` is missing."));
             };
-            let doc_type = o.get("--type").map_or_else(|| p.doc_type.clone(), |t| (*t).to_owned());
+            let doc_type = o.get("--type").map_or_else(|| p.doc_type.clone(), str::to_owned);
             if p.uri.relocated(&p.domain, &doc_type).is_none() {
                 return Err(refused(format!("`{doc_type}` is not a valid type.")));
             }
-            if tier <= p.tier && !o.contains_key("--type") && !o.contains_key("--path") {
+            if tier <= p.tier && !o.has("--type") && !o.has("--path") {
                 return Err(refused(format!("The document already has the tier `{}`.", p.tier)));
             }
             let path = match o.get("--path") {
-                Some(x) => (*x).to_owned(),
+                Some(x) => x.to_owned(),
                 None => self.promotion_path(&p, &doc_type, true)?,
             };
             exact.extend(["--to".into(), tier.to_string()]);
             for n in ["--type", "--path"] {
-                exact.extend(o.get(n).into_iter().flat_map(|v| [n.to_owned(), (*v).to_owned()]));
+                exact.extend(o.get(n).into_iter().flat_map(|v| [n.to_owned(), v.to_owned()]));
             }
             (None, path, tier, doc_type)
         };
@@ -234,48 +286,52 @@ impl<B: Backend> Engine<B> {
             exact.push(ATTEST.into());
         }
         exact.extend(["--version".into(), p.current_version_id.clone()]);
-        Ok((exact, Some(Plan { proposal: p, into, path, tier, doc_type, attest, steers })))
+        Ok((exact, Some(Plan { doc: p, wish: Wish::Accept(Accept { into, path, tier, doc_type, attest, steers }) })))
     }
 
     /// The text of a document for someone who decides about it. All of it, or an error.
-    fn whole_text(&self, ctx: &CallerContext, d: &Document) -> CpResult<Vec<u8>> {
-        let (b, partly) = self.text_for(ctx, d, &d.blob_sha256)?;
+    pub(crate) fn whole_text(&self, ctx: &CallerContext, d: &Document) -> CpResult<Vec<u8>> {
+        self.whole_version(ctx, d, &d.blob_sha256)
+    }
+
+    pub(crate) fn whole_version(&self, ctx: &CallerContext, d: &Document, sha: &str) -> CpResult<Vec<u8>> {
+        let (b, partly) = self.text_for(ctx, d, sha)?;
         if partly { Err(denied(&Denial::RawTextRequired)) } else { Ok(b) }
     }
 
     /// The text that would be stored, and the one that it replaces.
-    fn outcome(&self, ctx: &CallerContext, p: &Plan) -> CpResult<(Vec<u8>, Option<Vec<u8>>)> {
-        let new = self.whole_text(ctx, &p.proposal)?;
+    fn outcome(&self, ctx: &CallerContext, proposal: &Document, p: &Accept) -> CpResult<(Vec<u8>, Option<Vec<u8>>)> {
+        let new = self.whole_text(ctx, proposal)?;
         if let Some(d) = &p.into {
             let old = self.whole_text(ctx, d)?;
-            let new = self.accepted_text(&p.proposal, d, p.attest)?;
-            return Ok((self.at_its_place(ctx, p, &new, Some(&d.uri))?, Some(old)));
+            let new = self.accepted_text(proposal, d, p.attest)?;
+            return Ok((self.at_its_place(ctx, proposal, p, &new, Some(&d.uri))?, Some(old)));
         }
-        let trust = if p.attest { SourceTrust::HumanAuthored } else { p.proposal.source_trust };
+        let trust = if p.attest { SourceTrust::HumanAuthored } else { proposal.source_trust };
         // What `promote` writes, too.
         let fields = [
-            ("uri", p.proposal.uri.relocated(&p.proposal.domain, &p.doc_type).map(|u| u.to_string())),
+            ("uri", proposal.uri.relocated(&proposal.domain, &p.doc_type).map(|u| u.to_string())),
             ("type", Some(p.doc_type.clone())),
             ("tier", Some(p.tier.to_string())),
             ("source_trust", Some(trust.to_string())),
             ("ttl", None),
         ];
-        let new = set_fields(&new, &fields).map_err(|e| ControlPlaneError::unprocessable(e.payload(&p.proposal.path)))?;
-        Ok((self.at_its_place(ctx, p, &new, None)?, None))
+        let new = set_fields(&new, &fields).map_err(|e| ControlPlaneError::unprocessable(e.payload(&proposal.path)))?;
+        Ok((self.at_its_place(ctx, proposal, p, &new, None)?, None))
     }
 
     /// The path decides some lines too, such as the project, or how far a text is trusted.
-    fn at_its_place(&self, ctx: &CallerContext, p: &Plan, text: &[u8], existing: Option<&Uri>) -> CpResult<Vec<u8>> {
-        let domain = &p.proposal.domain;
+    fn at_its_place(&self, ctx: &CallerContext, proposal: &Document, p: &Accept, text: &[u8], existing: Option<&Uri>) -> CpResult<Vec<u8>> {
+        let domain = &proposal.domain;
         let vp = PathValidator::validate(domain, &p.path).map_err(|e| ControlPlaneError::unprocessable(e.payload(&p.path)))?;
         Ok(self.placed(ctx, &vp, domain, text, existing, new_id(self.now()))?.0.normalized_bytes)
     }
 
     /// Whether the text would be refused at its place. An approval counts only once, so it
     /// should not be spent on a command that fails.
-    fn rehearse(&self, ctx: &CallerContext, p: &Plan, text: &[u8]) -> CpResult<()> {
+    fn rehearse(&self, ctx: &CallerContext, proposal: &Document, p: &Accept, text: &[u8]) -> CpResult<()> {
         let person = ctx.kind == PrincipalKind::Human;
-        let bad = self.check(ctx, &p.proposal.domain, &p.path, text, Some(p.tier)).errors.into_iter();
+        let bad = self.check(ctx, &proposal.domain, &p.path, text, Some(p.tier)).errors.into_iter();
         // The person may write where the agent may not.
         if let Some(e) = bad.into_iter().find(|e| person || e.code != Denial::ReadOnlyPath.payload().code) {
             return Err(ControlPlaneError::unprocessable(e));
@@ -284,19 +340,19 @@ impl<B: Backend> Engine<B> {
             return Ok(());
         }
         if let Some(d) = &p.into {
-            self.may_accept(ctx, &p.proposal, d, p.attest)?;
+            self.may_accept(ctx, proposal, d, p.attest)?;
             let grants = self.store.grants(ctx, &d.uri).map_err(store_error)?;
             return authorize(ctx, d, &grants, Action::Write, self.now()).map_err(|e| denied(&e));
         }
-        check_promotion(ctx, p.proposal.source_trust, p.steers, p.attest).map_err(|e| denied(&e))?;
-        let grants = self.store.grants(ctx, &p.proposal.uri).map_err(store_error)?;
-        let mut target = p.proposal.clone();
+        check_promotion(ctx, proposal.source_trust, p.steers, p.attest).map_err(|e| denied(&e))?;
+        let grants = self.store.grants(ctx, &proposal.uri).map_err(store_error)?;
+        let mut target = proposal.clone();
         target.tier = p.tier;
         let action = if p.tier == Tier::Canonical { Action::Promote } else { Action::Write };
         authorize(ctx, &target, &grants, action, self.now()).map_err(|e| denied(&e))?;
-        self.no_unsaved_edits(&p.proposal)?;
-        match self.store.holder(ctx, &p.proposal.domain, &nfc::nfc_lower(&p.path)).map_err(store_error)? {
-            Some(d) if d.uri != p.proposal.uri => Err(unprocessable(
+        self.no_unsaved_edits(proposal)?;
+        match self.store.holder(ctx, &proposal.domain, &nfc::nfc_lower(&p.path)).map_err(store_error)? {
+            Some(d) if d.uri != proposal.uri => Err(unprocessable(
                 "PathInUse",
                 format!("`{}` is in use already.", p.path),
                 "Another document has this path.",
@@ -306,20 +362,30 @@ impl<B: Backend> Engine<B> {
         }
     }
 
-    /// The configuration decides about its own actions. About accepting, this does.
+    /// The configuration decides about its own actions. About documents, this does.
     fn risk(&self, command: &[String], plan: Option<&Plan>) -> (Risk, String) {
-        let (risk, why) = match plan {
-            None => {
-                return match command.get(1).and_then(|a| self.cfg.actions.get(a)) {
-                    Some(a) => (a.risk, a.description.clone()),
-                    None => (Risk::High, "It cannot be approved as it is".into()),
-                };
-            }
-            Some(p) if p.attest => (Risk::High, "You answer for the text, and others follow it"),
-            Some(p) if p.steers => (Risk::High, "Others follow this text"),
-            Some(p) if p.into.is_some() => (Risk::High, "It replaces the text of a document. `ord restore` brings the old one back"),
-            Some(p) if p.tier == Tier::Canonical => (Risk::High, "Others rely on accepted documents"),
-            Some(_) => (Risk::Low, "It becomes an ordinary document"),
+        const REPLACES: &str = "It replaces the text of a document. `ord restore` brings the old one back";
+        let Some(Plan { doc, wish }) = plan else {
+            return match command.get(1).and_then(|a| self.cfg.actions.get(a)) {
+                Some(a) => (a.risk, a.description.clone()),
+                None => (Risk::High, "It cannot be approved as it is".into()),
+            };
+        };
+        let (risk, why) = match wish {
+            Wish::Accept(p) if p.attest => (Risk::High, "You answer for the text, and others follow it"),
+            Wish::Accept(p) if p.steers => (Risk::High, "Others follow this text"),
+            Wish::Accept(p) if p.into.is_some() => (Risk::High, REPLACES),
+            Wish::Accept(p) if p.tier == Tier::Canonical => (Risk::High, "Others rely on accepted documents"),
+            Wish::Accept(_) => (Risk::Low, "It becomes an ordinary document"),
+            Wish::Restore { .. } if self.cfg.needs_attestation(&doc.path) => (Risk::High, "Others follow this text"),
+            Wish::Restore { .. } if doc.deleted_at.is_none() => (Risk::High, REPLACES),
+            Wish::Restore { .. } if doc.tier == Tier::Canonical => (Risk::High, "Others rely on accepted documents"),
+            Wish::Restore { .. } if doc.visibility != Visibility::Private => (Risk::High, "Others can read it again"),
+            Wish::Restore { .. } => (Risk::Low, "A deleted document comes back, for the same readers"),
+            Wish::Share { write: true, .. } => (Risk::High, "Others can read it and change it"),
+            Wish::Share { .. } => (Risk::High, "Others can read it. What they copy, `ord unshare` does not take back"),
+            Wish::Unshare { .. } => (Risk::Low, "Others can no longer read it. `ord share` undoes this"),
+            Wish::Erase => (Risk::High, "Nothing can bring it back"),
         };
         (risk, why.into())
     }
@@ -327,7 +393,7 @@ impl<B: Backend> Engine<B> {
     /// Where a request goes. That of a document goes where the document is. For an action, the
     /// domain says who can read it.
     fn request_domain(&self, ctx: &CallerContext, about: Option<&Plan>, given: Option<&str>) -> CpResult<String> {
-        match (about.map(|p| &p.proposal.domain), given) {
+        match (about.map(|p| &p.doc.domain), given) {
             (Some(p), Some(d)) if p != d => Err(refused(format!("It is about a document in `{p}`, so it belongs there."))),
             (Some(p), _) => Ok(p.clone()),
             (None, Some(d)) if self.cfg.domains.contains_key(d) && ctx.domains.contains(d) => Ok(d.to_owned()),
@@ -371,10 +437,10 @@ impl<B: Backend> Engine<B> {
         }
         let _l = self.lock().map_err(store_error)?;
         let (args, plan) = self.exact_command(ctx, args)?;
-        if let Some(p) = &plan {
+        if let Some(Plan { doc, wish: Wish::Accept(p) }) = &plan {
             // Whoever cannot see all of a text can still ask. The person sees it.
-            match self.outcome(ctx, p) {
-                Ok((text, _)) => self.rehearse(ctx, p, &text)?,
+            match self.outcome(ctx, doc, p) {
+                Ok((text, _)) => self.rehearse(ctx, doc, p, &text)?,
                 Err(e) if e.status == 403 => {}
                 Err(e) => return Err(e),
             }
@@ -385,7 +451,7 @@ impl<B: Backend> Engine<B> {
         // JSON text is also valid in YAML.
         let words = args.iter().map(|a| json::Json::Str(a.clone()).to_string()).collect::<Vec<_>>().join(", ");
         let title = json::Json::Str(format!("Request: {} {}", args[0], args[1]));
-        let refs = plan.map_or_else(String::new, |p| format!("refs: [\"{}\"]\n", p.proposal.uri));
+        let refs = plan.map_or_else(String::new, |p| format!("refs: [\"{}\"]\n", p.doc.uri));
         let text = format!("---\ntitle: {title}\ncommand: [{words}]\n{refs}---\n# Why\n\n{}\n\n# Command\n\n    {}\n", why.trim(), command_line(&args));
         if peek(text.as_bytes(), "command").map(|v| v.scalars()).as_ref() != Some(&args) {
             return Err(refused("The command has characters that cannot be stored."));
@@ -453,6 +519,7 @@ impl<B: Backend> Engine<B> {
             risk_why,
             reason: reveal(text[body_start(&text)..].trim()),
             about: vec![],
+            after: vec![],
             text: None,
             replaces: None,
             command: vec![],
@@ -460,32 +527,20 @@ impl<B: Backend> Engine<B> {
             problem: None,
         };
         // Also when the document behind it is gone, because then nobody knows.
-        let guarded = |d: &Document| d.model_policy != ModelPolicy::ApprovedCloud;
-        v.local_only = guarded(d)
+        v.local_only = d.model_policy != ModelPolicy::ApprovedCloud
             || match &plan {
-                Some(p) => std::iter::once(&p.proposal).chain(&p.into).any(guarded),
+                Some(p) => self.guards(ctx, p)?,
                 None => action.is_none(),
             };
         // Whoever asks knows what they asked for, and hears nothing more about it here.
         if let Some(p) = plan.as_ref().filter(|_| full && ctx.kind == PrincipalKind::Human) {
-            for d in std::iter::once(&p.proposal).chain(&p.into) {
-                v.about.push(format!("{} (read by {})", reveal(&views::full_path(d)), self.readers(ctx, d).map_err(store_error)?));
+            let into = if let Wish::Accept(a) = &p.wish { a.into.as_ref() } else { None };
+            for d in std::iter::once(&p.doc).chain(into) {
+                let who = self.readers(ctx, d).map_err(store_error)?;
+                let who = d.deleted_at.map_or_else(|| format!("read by {who}"), |t| format!("deleted on {t}, and read by {who} until then"));
+                v.about.push(format!("{} ({who})", reveal(&views::full_path(d))));
             }
-            match &p.into {
-                // Replaces exactly the text that is shown here.
-                Some(d) => command.last_mut().into_iter().for_each(|v| *v = format!("{v}.{}", d.current_version_id)),
-                // The default folder can change, and others may follow what is in it.
-                None if !command.iter().any(|a| a == "--path") => command.extend(["--path".into(), p.path.clone()]),
-                None => {}
-            }
-            let show = |b: &[u8]| reveal(&String::from_utf8_lossy(b));
-            match self.outcome(ctx, p) {
-                Ok((new, old)) => {
-                    problem = self.rehearse(ctx, p, &new).err().map(|e| *e.error);
-                    (v.text, v.replaces) = (Some(show(&new)), old.as_deref().map(show));
-                }
-                Err(e) => problem = Some(*e.error),
-            }
+            problem = self.fill_in(ctx, p, &mut command, &mut v).err().map(|e| *e.error);
         }
         // In a list, one request must not look like two.
         v.command = command.iter().map(|a| reveal(a).replace('\n', "<U+000A>").replace('\t', "<U+0009>")).collect();
@@ -494,6 +549,25 @@ impl<B: Backend> Engine<B> {
             v.version_id = Some(v.seal());
         }
         Ok(v)
+    }
+
+    /// Fills in the texts, and what the command leaves open. An error says why the command
+    /// would fail.
+    fn fill_in(&self, ctx: &CallerContext, plan: &Plan, command: &mut Vec<String>, v: &mut RequestView) -> CpResult<()> {
+        let (doc, p) = match &plan.wish {
+            Wish::Accept(p) => (&plan.doc, p),
+            _ => return self.show_change(ctx, plan, command, v),
+        };
+        match &p.into {
+            // Replaces exactly the text that is shown here.
+            Some(d) => command.last_mut().into_iter().for_each(|v| *v = format!("{v}.{}", d.current_version_id)),
+            // The default folder can change, and others may follow what is in it.
+            None if !command.iter().any(|a| a == "--path") => command.extend(["--path".into(), p.path.clone()]),
+            None => {}
+        }
+        let (new, old) = self.outcome(ctx, doc, p)?;
+        (v.text, v.replaces) = (Some(shown(&new)), old.as_deref().map(shown));
+        self.rehearse(ctx, doc, p, &new)
     }
 
     /// Closes a request as approved and returns its command, for the person's program to run.

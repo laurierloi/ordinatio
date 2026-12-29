@@ -295,14 +295,18 @@ fn care_of_a_team_database() {
     // Erasing needs its own right, removes every version, and leaves no trace of the text.
     let c = l.save(&me, "work/c.md", "---\nvisibility: shared\n---\none\n", None).unwrap();
     l.save(&me, "work/c.md", &l.text("work/c.md").replace("one", "two"), Some(&c.version_id)).unwrap();
-    assert_eq!(l.e.purge(&l.ctx(&me), "work/c.md").unwrap_err().status, 403);
+    assert_eq!(l.e.purge(&l.ctx(&me), "work/c.md", None).unwrap_err().status, 403);
     let mut admin = l.ctx(&me);
     admin.capabilities.insert(Capability::DocDeleteHard);
     let entry = |action| AuditEntry { actor: "user:me", act_as: None, action, target: None, domain: None, details: "{}", at: l.e.now() };
     l.e.store.set_legal_hold(&c.uri, true, &entry("legal_hold")).unwrap();
-    assert!(l.e.purge(&admin, "work/c.md").is_err(), "a legal hold comes first");
+    assert!(l.e.purge(&admin, "work/c.md", None).is_err(), "a legal hold comes first");
     l.e.store.set_legal_hold(&c.uri, false, &entry("legal_hold")).unwrap();
-    l.e.purge(&admin, "work/c.md").unwrap();
+    // Nothing newer goes with it, also if someone saved after the check.
+    assert_eq!(l.e.purge(&admin, "work/c.md", Some(&c.version_id)).unwrap_err().status, 409);
+    let late = l.e.store.purge(&c.uri, &c.version_id, l.e.now(), &entry("hard_purge"));
+    assert!(matches!(late, Err(StoreError::Conflict { .. })) && l.text("work/c.md").contains("two"), "{late:?}");
+    l.e.purge(&admin, "work/c.md", None).unwrap();
     assert!(matches!(look(&c.uri), UriLookup::Tombstoned(t) if t.title.is_none() && t.last_blob_sha256.is_none() && t.author_id.is_none()));
     let ev = l.e.store.list_events_since(&l.ctx(&me), &[], 0, l.e.now()).unwrap();
     assert!(ev.iter().filter(|e| e.1.uri.as_ref() == Some(&c.uri)).all(|e| e.1.path.as_deref() == Some("")));

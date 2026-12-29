@@ -56,14 +56,21 @@ pub fn request(raw: &[String], at: &dyn Requests) -> Out {
 }
 
 fn describe(v: &RequestView) -> String {
-    let about: String = v.about.iter().map(|p| format!("About     {p}\n")).collect();
+    let about: String = v.about.iter().map(|p| format!("About     {p}\n")).chain(v.after.iter().map(|p| format!("After     {p}\n"))).collect();
     let about = about + &v.program.iter().map(|p| format!("Starts    {p}\n")).collect::<String>();
     let env = if v.env.is_empty() { String::new() } else { format!("Gets      {} from your environment\n", v.env.join(", ")) };
     let about = about + &env;
     let mut t = format!("{}\n\n{about}Asked by  {}\nRisk      {}: {}\n\n{}\n", command_line(&v.command), v.by, v.risk, v.risk_why, indent(&v.reason));
     match (&v.replaces, &v.text) {
         (Some(old), Some(new)) => t.push_str(&format!("\nWhat would change:\n\n{}", crate::diff::unified(old, new, "now", "proposed"))),
-        (None, Some(text)) => t.push_str(&format!("\nThe text that would be stored:\n\n{}\n", indent(text))),
+        (None, Some(text)) => {
+            let what = match v.command.first().map(String::as_str) {
+                Some("share") => "The text that others could read",
+                Some("purge") => "The newest text that would be erased",
+                _ => "The text that would be stored",
+            };
+            t.push_str(&format!("\n{what}:\n\n{}\n", indent(text)));
+        }
         _ => {}
     }
     t
@@ -101,6 +108,7 @@ fn for_cloud(v: RequestView) -> RequestView {
         command: v.command.into_iter().take(2).collect(),
         version_id: None,
         about: vec![],
+        after: vec![],
         reason: String::new(),
         risk_why: String::new(),
         text: None,
@@ -280,6 +288,7 @@ mod tests {
             risk_why: "fine".into(),
             reason: "x".into(),
             about: vec![],
+            after: vec![],
             text: None,
             replaces: None,
             local_only: false,
@@ -335,6 +344,10 @@ mod tests {
             &evil.command[..],
             &["promote".into(), good.command[1].clone(), "--domain".into(), "b".into()],
             &["promote".into(), "~/a.md".into()],
+            &["purge".into(), "~/a.md".into(), "--confirm".into(), "--version".into(), "x".into()],
+            &["purge".into(), good.command[1].clone(), "--confirm".into()],
+            &["share".into(), good.command[1].clone(), "--with".into(), "link".into(), "--version".into(), "x".into()],
+            &["share".into(), good.command[1].clone(), "--link".into(), "--version".into(), "x".into()],
             &["action".into(), "x".into()],
         ] {
             let v = view(&c.iter().map(String::as_str).collect::<Vec<_>>());

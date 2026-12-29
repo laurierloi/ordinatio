@@ -155,6 +155,57 @@ fn working_with_a_server() {
     assert!(l.ok(&["show", "work/rules/stripes.md"]).contains("Zebras"));
     l.fails(&["approve", &r, "--version", &version]);
     l.ok(&["push", "m"]);
+    // It also asks to share something, to bring it back, and to erase it for good.
+    let ask = |a: &[&str]| {
+        let t = l.ok(&[&["request", "Finished", "--as", "agent:helper", "--"], a].concat());
+        t.trim_end().rsplit(' ').next().unwrap().to_owned()
+    };
+    let shown = |r: &str| {
+        let t = l.ok(&["approve", r]);
+        let v = t.split(&format!("ord approve {r} --version ")).nth(1).map_or("", |x| x.split_whitespace().next().unwrap()).to_owned();
+        (t, v)
+    };
+    let tiger = "work/tiger.md";
+    l.write("m/work/tiger.md", "---\nvisibility: shared\n---\n# Tigers\n\nThey swim.\n");
+    l.ok(&["push", "m"]);
+    let address = l.read("m/work/tiger.md").lines().find_map(|x| x.strip_prefix("uri: ").map(str::to_owned)).unwrap();
+    l.write("m/work/cat.md", &format!("See [[{address}]].\n"));
+    l.ok(&["push", "m"]);
+    let r = ask(&["share", tiger, "--with", "user:guest"]);
+    let (t, version) = shown(&r);
+    assert!(t.contains("Read by everyone, user:guest") && t.contains("| They swim."), "{t}");
+    assert!(l.ok(&["approve", &r, "--version", &version]).contains("shared"));
+    l.ok(&["push", "m"]);
+    fs::remove_file(l.dir.join("m/work/tiger.md")).unwrap();
+    l.ok(&["push", "m", "--confirm-deletes"]);
+    l.fails(&["show", tiger]);
+    let r = ask(&["restore", tiger]);
+    let (t, version) = shown(&r);
+    assert!(t.contains("deleted on 20") && t.contains("| They swim."), "{t}");
+    l.ok(&["approve", &r, "--version", &version]);
+    assert!(l.ok(&["show", tiger]).contains("They swim."));
+    let r = ask(&["purge", tiger]);
+    let (t, version) = shown(&r);
+    for want in [
+        "--confirm --version",
+        "high: Nothing can bring it back",
+        "Every version is gone for good",
+        "These documents link to its address: scr://work/",
+        "would be erased",
+        "| They swim.",
+    ] {
+        assert!(t.contains(want), "{want}\n{t}");
+    }
+    // A legal hold comes first, and nothing is erased that changed since.
+    l.ok(&["hold", tiger]);
+    assert!(l.fails(&["approve", &r, "--version", &version]).contains("not what was shown"));
+    assert!(shown(&r).0.contains("on legal hold"));
+    l.ok(&["hold", tiger, "--off"]);
+    assert!(l.fails(&["purge", tiger, "--confirm", "--version", "01JGY8X9K2M4N5P6Q7R8S9T0V1"]).contains("newer version"));
+    l.fails(&["approve", &r, "--version", &version, "--as", "agent:helper"]);
+    assert!(l.ok(&["approve", &r, "--version", &version]).contains("Erased scr://work/"));
+    assert!(l.fails(&["restore", tiger]).contains("not found"));
+    l.ok(&["push", "m"]);
     // A program runs on the person's computer, which must know the same one as the server.
     #[cfg(unix)]
     {

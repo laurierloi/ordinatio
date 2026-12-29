@@ -132,19 +132,25 @@ untouched and reported. Headings are recognized in the `#` style only.
 
 **What Ordinatio enforces**, on the server for everyone, and locally for whoever goes through `ord`:
 
-- **An agent asks, a person decides.** With `ord request`, an agent asks a person to accept a proposal, or to start one of the
-  `[[actions]]` in `scriptorium.toml`. The request is a proposal itself, so the same limits, rejections and history apply.
+- **An agent asks, a person decides.** With `ord request`, an agent asks a person to accept a proposal, to bring back, share or erase
+  a document, or to start one of the `[[actions]]` in `scriptorium.toml`. The request is a proposal itself, so the same limits, rejections and history apply.
   `ord approve` shows it, and then runs exactly that, once, with the rights of the person.
   - *What an approval covers:* the command with the path where the text goes, the text as it would be stored, the text that it
     replaces, who can read both now, and the hash and the variables of an action's program. The approval names a hash of all that.
     If any of it changes, the person looks again.
   - *With a team server:* `ord` works out that hash itself, runs only the command that it read and that the person saw, and only one
-    of the two kinds below. A server that was taken over can still lie about texts and store what it likes, but it cannot start
+    of the kinds below. A server that was taken over can still lie about texts and store what it likes, but it cannot start
     anything else on the computer of the person.
   - *Once:* the request is closed before its command runs. On a team server that holds for everyone. In a folder that a service such
     as Dropbox keeps the same, two computers that have not heard from each other yet can each run the same request once.
-  - *What can be asked for:* only these two. Sharing, restoring and deleting for good show or remove more than one text, and
-    each needs its own answer to what a person has to see. An agent can still describe such a wish in a proposal.
+  - *What can be asked for:* `promote`, `restore`, `share`, `unshare`, `purge` and `action`. Each request is about one document, because
+    nobody reads a whole folder, or everything that a document links to, before a yes. A link that opens without signing in stays a
+    task for the person: whoever makes it gets to see it. An agent can still describe any other wish in a proposal.
+  - *What a person sees:* for `restore`, the text that comes back, the one that it replaces, and who can read it. For `share`, the whole text,
+    with the description of a file, and who can read it before and after. For `purge`, the newest text, how many versions go with it,
+    and which documents link to its address. It does not look for the same words elsewhere, such as in the proposal that a text came from.
+  - *Deleted documents:* an agent can ask to bring back what it could read until it was deleted. It hears that the document is
+    deleted, as it does in its own folder, and nothing about its versions.
   - *What is checked first:* an approval counts only once, so the text is checked at its new place before, and the program too. If the
     command still fails, for example because someone saved in that instant, the request stays closed and `ord` prints the command.
   - *Who learns what:* a request is stored where its document is, and names it by address. Only a person hears the paths and
