@@ -138,6 +138,7 @@ fn updates_never_overwrite_local_changes() {
     let ours = l.read(&format!("{LOCAL}/how-to-use-templates.md"));
     assert!(ours.contains("OUR WAY") && !ours.contains("UPSTREAM"));
     assert_eq!(l.ok(&["apply"]), "Everything matches the configuration.\n", "the same offer is made once");
+    assert_eq!(l.ok(&["apply", "--dry-run"]), "Everything matches the configuration.\n", "and the dry run knows it");
     let d = l.ok(&["digest"]);
     assert!(d.contains("## Updates from packs (2)"), "{d}");
     // Accepting keeps address and access, and removes the proposal.
@@ -146,6 +147,7 @@ fn updates_never_overwrite_local_changes() {
     l.ok(&["promote", &p, "--into", "team/skills/how-to-use-templates.md"]);
     let now = l.read(&format!("{LOCAL}/how-to-use-templates.md"));
     assert!(now.contains("UPSTREAM") && uri(&now) == uri(&ours) && now.contains("tier: canonical") && !now.contains("derived_from"), "{now}");
+    assert!(!now.contains("title:"), "a title that neither text had:\n{now}");
     assert!(!l.exists(&format!("{UPDATES}/base/skills/how-to-use-templates.md")));
     assert_eq!(l.ok(&["apply"]), "Everything matches the configuration.\n");
     // Text from a community pack needs someone to vouch for it.
@@ -264,7 +266,7 @@ fn templates_migrate_through_proposals() {
         "type: task\nto_version: 2\nsteps:\n  - op: rename_heading\n    from: \"## Goal\"\n    to: \"## Outcome\"\n  - op: rename_frontmatter_key\n    from: prio\n    to: priority\n  - op: set_enum_value\n    key: priority\n    from: hi\n    to: high\n  - op: add_frontmatter_default\n    key: effort\n    value: unknown\n",
     );
     let f = "sync/files/team/project/a/tasks/t.md";
-    l.write(f, "---\ntemplate_version: 1\nprio: hi # keep me\nmine: 1\n---\n## Goal\nx\n\n```\n## Goal\n```\n");
+    l.write(f, "---\ntitle: Mine\ntemplate_version: 1\nprio: hi # keep me\nmine: 1\n---\n## Goal\nx\n\n```\n## Goal\n```\n");
     l.ok(&["sync"]);
     let (c, t) = l.ord(&["migrate-docs", "--template", "task", "--to", "2", "--dry-run"]);
     assert!(c == 2 && t.contains("-## Goal") && t.contains("+## Outcome"), "{t}");
@@ -273,7 +275,9 @@ fn templates_migrate_through_proposals() {
     let p = "team/inbox/proposals/schema-migrations/project/a/tasks/t.md";
     l.ok(&["promote", p, "--into", "team/project/a/tasks/t.md"]);
     let t = l.read(f);
-    for want in ["template_version: 2", "priority: high", "effort: unknown", "mine: 1", "## Outcome\nx", "```\n## Goal\n```", "type: task", "project: a"] {
+    for want in
+        ["template_version: 2", "priority: high", "effort: unknown", "mine: 1", "title: Mine", "## Outcome\nx", "```\n## Goal\n```", "type: task", "project: a"]
+    {
         assert!(t.contains(want), "{want}\n{t}");
     }
     assert_eq!(l.ok(&["migrate-docs", "--template", "task", "--to", "2", "--dry-run"]), "No document needs this migration.\n");

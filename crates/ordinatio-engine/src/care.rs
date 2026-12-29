@@ -204,8 +204,8 @@ impl<B: Backend> Engine<B> {
     }
 
     /// Writes or refreshes a generated proposal. False when it exists already, or was
-    /// decided before.
-    fn offer(&self, ctx: &CallerContext, domain: &str, path: &str, text: &[u8]) -> CpResult<bool> {
+    /// decided before. With `dry_run`, it only says which.
+    fn offer(&self, ctx: &CallerContext, domain: &str, path: &str, text: &[u8], dry_run: bool) -> CpResult<bool> {
         let key = nfc::nfc_lower(path);
         let new = fingerprint(&String::from_utf8_lossy(text));
         // The same offer, accepted or turned down earlier, is not made again.
@@ -217,6 +217,9 @@ impl<B: Backend> Engine<B> {
                     }
                 }
             }
+        }
+        if dry_run {
+            return Ok(true);
         }
         let old = self.store.holder(ctx, domain, &key).map_err(store_error)?;
         self.save(
@@ -230,16 +233,16 @@ impl<B: Backend> Engine<B> {
         Ok(true)
     }
 
-    /// The text of an upstream document as a proposal about `about`.
-    fn as_proposal(&self, text: &[u8], about: Option<&Uri>, trust: SourceTrust, title: &str) -> CpResult<Vec<u8>> {
+    /// The text of an upstream document as a proposal about `about`. It keeps its own title, or none,
+    /// because accepting the proposal takes over what it says.
+    fn as_proposal(&self, text: &[u8], about: Option<&Uri>, trust: SourceTrust, path: &str) -> CpResult<Vec<u8>> {
         let mut f: Vec<(&'static str, Option<String>)> = IDENTITY.iter().map(|k| (*k, None)).collect();
         f.push(("type", None));
         f.push(("source_trust", Some(trust.to_string())));
-        f.push(("title", Some(write_scalar(title))));
         if let Some(u) = about {
             f.push(("derived_from", Some(format!("[\"{u}\"]"))));
         }
-        set_fields(text, &f).map_err(|e| ControlPlaneError::unprocessable(e.payload(title)))
+        set_fields(text, &f).map_err(|e| ControlPlaneError::unprocessable(e.payload(path)))
     }
 
     /// Brings seeded documents in line with the packs (section 8.3).
@@ -278,8 +281,8 @@ impl<B: Backend> Engine<B> {
                     r.created.push(rel.clone());
                 } else {
                     let to = format!("{}/{}/{path}", need(&self.cfg.pack_updates_path)?, s.pack);
-                    let text = self.as_proposal(&s.bytes, None, SourceTrust::UntrustedExternal, &format!("New from {}: {path}", s.pack))?;
-                    if dry_run || self.offer(ctx, domain, &to, &text)? {
+                    let text = self.as_proposal(&s.bytes, None, SourceTrust::UntrustedExternal, path)?;
+                    if self.offer(ctx, domain, &to, &text, dry_run)? {
                         r.proposed.push(format!("{domain}/{to}"));
                     }
                 }
@@ -306,8 +309,8 @@ impl<B: Backend> Engine<B> {
             } else {
                 let to = format!("{}/{}/{path}", need(&self.cfg.pack_updates_path)?, s.pack);
                 let trust = if trust_of(&s.pack) == "verified" { SourceTrust::HumanAuthored } else { SourceTrust::UntrustedExternal };
-                let text = self.as_proposal(&s.bytes, Some(&d.uri), trust, &format!("Update from {}: {path}", s.pack))?;
-                if dry_run || self.offer(ctx, domain, &to, &text)? {
+                let text = self.as_proposal(&s.bytes, Some(&d.uri), trust, path)?;
+                if self.offer(ctx, domain, &to, &text, dry_run)? {
                     r.proposed.push(format!("{domain}/{to}"));
                 }
             }
@@ -324,7 +327,7 @@ impl<B: Backend> Engine<B> {
                     "---\nderived_from: [\"{}\"]\n---\n# Remove `{}`?\n\nThe pack `{pack}` no longer contains this document, and it was never changed here.\n\nDelete the file to agree, or edit it to keep it.\n",
                     d.uri, d.path
                 );
-                if dry_run || self.offer(ctx, &d.domain, &to, text.as_bytes())? {
+                if self.offer(ctx, &d.domain, &to, text.as_bytes(), dry_run)? {
                     r.proposed.push(format!("{}/{to}", d.domain));
                 }
             } else {
@@ -446,8 +449,8 @@ impl<B: Backend> Engine<B> {
             let rel = format!("{}/{}", d.domain, d.path);
             if propose {
                 let to_path = format!("{folder}/{}", d.path);
-                let p = self.as_proposal(&text, Some(&d.uri), d.source_trust, &format!("Version {to} of {}", d.path))?;
-                if self.offer(ctx, &d.domain, &to_path, &p)? {
+                let p = self.as_proposal(&text, Some(&d.uri), d.source_trust, &d.path)?;
+                if self.offer(ctx, &d.domain, &to_path, &p, false)? {
                     r.proposed.push(format!("{}/{to_path}", d.domain));
                 }
             }
