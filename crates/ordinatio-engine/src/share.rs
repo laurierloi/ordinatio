@@ -6,7 +6,7 @@
 
 use crate::*;
 use ordinatio_parser::{peek, set_fields};
-use ordinatio_policy::{Action, Finding as SecretFinding, authorize, may_share, scan_secret_bytes};
+use ordinatio_policy::{Action, Finding as SecretFinding, authorize, may_share};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -439,7 +439,7 @@ impl<B: Backend> Engine<B> {
         may_share(ctx, &d.owner_id).map_err(|e| ControlPlaneError { error: not_yours(d, &e).boxed(), ..denied(&e) })?;
         self.no_unsaved_edits(d)?;
         let bytes = self.blobs.get(&d.blob_sha256).and_then(|b| b.ok_or(StoreError::NotFound)).map_err(store_error)?;
-        let found = scan_secret_bytes(&bytes);
+        let found = self.secrets_in(&d.path, &bytes);
         if !found.is_empty() {
             return Err(ControlPlaneError::unprocessable(SecretFinding::payload(&d.path, &found)));
         }

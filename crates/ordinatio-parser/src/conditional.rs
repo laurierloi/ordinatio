@@ -493,6 +493,11 @@ pub fn analyze(body: &str) -> Analysis {
     analyze_comments(body, &scan(body).comments)
 }
 
+/// Every comment, also a conditional tag, without comments shown as code.
+pub fn all_comments(body: &str) -> Vec<Range<usize>> {
+    scan(body).comments.into_iter().map(|c| c.range).collect()
+}
+
 /// Comments that are no conditional tags, without comments shown as code.
 pub fn prose_comments(body: &str) -> Vec<Range<usize>> {
     let inner = |c: &Comment| c.range.start + 4..c.range.end - if c.closed { 3 } else { 0 };

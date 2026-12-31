@@ -7,7 +7,7 @@ use ordinatio_core::json::{Json, JsonCodec};
 use ordinatio_core::json_struct;
 use ordinatio_parser::conditional::{self, RenderContext};
 use ordinatio_parser::set_fields;
-use ordinatio_policy::{Action, Finding, authorize, scan_secret_bytes};
+use ordinatio_policy::{Action, Finding, authorize};
 use ordinatio_protocol::{ControlPlaneError, CpResult};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -196,7 +196,7 @@ impl<B: Backend> Engine<B> {
         } else {
             bytes
         };
-        let found = scan_secret_bytes(&out);
+        let found = self.secrets_in(&d.path, &out);
         if !found.is_empty() {
             return Err(ControlPlaneError::unprocessable(Finding::payload(&d.path, &found)));
         }

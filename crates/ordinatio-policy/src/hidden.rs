@@ -1,12 +1,14 @@
 //! Finds text that a model reads and a person does not see (FR-30).
 
-use ordinatio_parser::conditional::prose_comments;
+use ordinatio_parser::conditional::{all_comments, prose_comments};
 use ordinatio_parser::yaml::{Value, parse_mapping};
 use std::collections::BTreeSet;
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HiddenKind {
+    /// Another encoding. Whoever reads it as UTF-8 sees another text than someone who does not.
+    Encoding,
     /// Characters without a shape, or that change the order in which others are shown.
     Invisible,
     /// A comment, which a rendered page leaves out.
@@ -245,6 +247,11 @@ pub fn find_hidden_early(text: &str) -> Vec<Hidden> {
     search(&text[..end], end < text.len())
 }
 
+/// Whether a file says that it is UTF-16.
+pub fn find_encoding(b: &[u8]) -> Option<Hidden> {
+    crate::scan::is_marked_utf_16(b).then(|| Hidden { kind: HiddenKind::Encoding, line: 1, what: name_of(HiddenKind::Encoding, ' ') })
+}
+
 /// Characters in the name of a file that nobody sees.
 pub fn find_hidden_in_name(path: &str) -> Option<Hidden> {
     invisible(path).first().map(|x| Hidden { kind: HiddenKind::Invisible, line: 0, what: name_of(HiddenKind::Invisible, x.1) })
@@ -253,6 +260,7 @@ pub fn find_hidden_in_name(path: &str) -> Option<Hidden> {
 fn name_of(kind: HiddenKind, c: char) -> String {
     match kind {
         HiddenKind::Invisible => format!("invisible characters such as U+{:04X}", u32::from(c)),
+        HiddenKind::Encoding => "text in UTF-16, which programs can read as different texts, starting".into(),
         HiddenKind::Comment => "a comment that a rendered page leaves out".into(),
         HiddenKind::OutsideImage => "an image from another server".into(),
         HiddenKind::Unsearched => format!("text after the first {} KB, which was not searched, starting", SEARCHED / 1024),
@@ -304,8 +312,9 @@ fn escaped(text: &str) -> Vec<(usize, HiddenKind, char)> {
         for s in found {
             out.extend(invisible(s).into_iter().find(|x| !shown.contains(&x.1)).map(|x| (at(e.lines.start), HiddenKind::Invisible, x.1)));
             // One that is written out is found in the text itself, unless it is shown as code. Then
-            // it must not hide another one beside it. Lists show the value as one line.
-            let comment = || !written || !prose_comments(&format!("- {}", s.split_whitespace().collect::<Vec<_>>().join(" "))).is_empty();
+            // it must not hide another one beside it. Lists show the value as one line, in which
+            // conditions have no effect either.
+            let comment = || !written || !all_comments(&format!("- {}", s.split_whitespace().collect::<Vec<_>>().join(" "))).is_empty();
             if s.contains("<!--") && comment() {
                 out.push((at(e.lines.start), HiddenKind::Comment, ' '));
             }

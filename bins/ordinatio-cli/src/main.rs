@@ -802,8 +802,10 @@ fn diff_cmd(raw: &[String], g: &Global) -> Out {
 }
 
 fn diff_output(old: &[u8], new: &[u8], from: String, to: String) -> Out {
-    let t = diff::unified(&ordinatio_policy::file_text(old), &ordinatio_policy::file_text(new), &from, &to);
-    let same = t.is_empty();
+    let t = diff::unified(&String::from_utf8_lossy(old), &String::from_utf8_lossy(new), &from, &to);
+    // What is no text looks the same for different bytes.
+    let same = old == new;
+    let t = if t.is_empty() && !same { format!("{from} and {to} differ only in bytes that are not text.\n") } else { t };
     let j = obj(vec![("equal", Json::Bool(same)), ("from", Json::Str(from)), ("to", Json::Str(to)), ("diff", Json::Str(t.clone()))]);
     Ok(Output { text: if same { "No differences.\n".into() } else { t }, json: j, code: if same { 0 } else { 2 } })
 }
@@ -938,7 +940,7 @@ const PROMOTE: &[&str] = &["to", "type", "domain", "path", "reject", "into", "ve
 /// Nobody can answer for a text that they were not shown. So without a version, the text is
 /// shown, and the command that accepts exactly this version.
 fn read_first(a: &Args, what: &str, version: &str, new: &[u8], old: Option<&[u8]>) -> Out {
-    let show = |b: &[u8]| ordinatio_policy::reveal(&ordinatio_policy::file_text(b));
+    let show = |b: &[u8]| ordinatio_policy::reveal(&String::from_utf8_lossy(b));
     let text = old.map_or_else(|| show(new), |o| diff::unified(&show(o), &show(new), "now", "proposed"));
     let mut c = vec!["promote".to_owned(), what.to_owned()];
     for k in PROMOTE.iter().filter(|k| **k != "version") {
