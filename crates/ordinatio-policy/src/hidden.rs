@@ -7,6 +7,8 @@ use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HiddenKind {
+    /// Another encoding. Whoever reads it as UTF-8 sees another text than someone who does not.
+    Encoding,
     /// Characters without a shape, or that change the order in which others are shown.
     Invisible,
     /// A comment, which a rendered page leaves out.
@@ -121,19 +123,6 @@ fn invisible(text: &str) -> Vec<(usize, char)> {
         }
     }
     out
-}
-
-/// Whether bytes that are said to be UTF-16 hide something from a program that reads them as
-/// UTF-8. Real UTF-16 is full of control characters then, and by chance has a soft hyphen or the
-/// like, but no longer characters and no two of them in a row.
-pub(crate) fn hides_in_utf_8(b: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(b);
-    let mut end = usize::MAX;
-    invisible(&text).into_iter().filter(|x| !x.1.is_control()).any(|(at, c)| {
-        let in_a_row = at == end;
-        end = at + c.len_utf8();
-        in_a_row || c.len_utf8() > 2
-    })
 }
 
 /// The beginning of a web address, as a page would read it: without `\\` and with `&#104;` as `h`.
@@ -258,6 +247,11 @@ pub fn find_hidden_early(text: &str) -> Vec<Hidden> {
     search(&text[..end], end < text.len())
 }
 
+/// Whether a file says that it is UTF-16.
+pub fn find_encoding(b: &[u8]) -> Option<Hidden> {
+    crate::scan::is_marked_utf_16(b).then(|| Hidden { kind: HiddenKind::Encoding, line: 1, what: name_of(HiddenKind::Encoding, ' ') })
+}
+
 /// Characters in the name of a file that nobody sees.
 pub fn find_hidden_in_name(path: &str) -> Option<Hidden> {
     invisible(path).first().map(|x| Hidden { kind: HiddenKind::Invisible, line: 0, what: name_of(HiddenKind::Invisible, x.1) })
@@ -266,6 +260,7 @@ pub fn find_hidden_in_name(path: &str) -> Option<Hidden> {
 fn name_of(kind: HiddenKind, c: char) -> String {
     match kind {
         HiddenKind::Invisible => format!("invisible characters such as U+{:04X}", u32::from(c)),
+        HiddenKind::Encoding => "text in UTF-16, which programs can read as different texts, starting".into(),
         HiddenKind::Comment => "a comment that a rendered page leaves out".into(),
         HiddenKind::OutsideImage => "an image from another server".into(),
         HiddenKind::Unsearched => format!("text after the first {} KB, which was not searched, starting", SEARCHED / 1024),

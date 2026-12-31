@@ -3,7 +3,7 @@
 use crate::*;
 use ordinatio_parser::{ParseWarning, conditional, peek, peek_uri, set_fields};
 use ordinatio_policy::{
-    Action, Finding as SecretFinding, Hidden, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, file_text, find_hidden,
+    Action, Finding as SecretFinding, Hidden, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, find_encoding, find_hidden,
     find_hidden_early, find_hidden_in_name, lint, scan_secret_bytes,
 };
 
@@ -145,7 +145,7 @@ impl<B: Backend> Engine<B> {
                 return out;
             }
         };
-        let found = scan_secret_bytes(bytes);
+        let found = self.secrets_in(&vp.path, bytes);
         if !found.is_empty() {
             out.errors.push(SecretFinding::payload(&vp.path, &found));
         }
@@ -211,7 +211,7 @@ impl<B: Backend> Engine<B> {
         if !markdown && describes.is_none() {
             self.check_asset(&vp.path, bytes)?;
         }
-        let found = scan_secret_bytes(bytes);
+        let found = self.secrets_in(&vp.path, bytes);
         if !found.is_empty() {
             return Err(ControlPlaneError::unprocessable(SecretFinding::payload(&vp.path, &found)));
         }
@@ -610,12 +610,13 @@ impl<B: Backend> Engine<B> {
             found.extend(find(&String::from_utf8_lossy(&whole)).into_iter().map(|h| Hidden { line: h.line.saturating_sub(added).max(1), ..h }));
         } else if self.is_markdown(path) {
             found.extend(find(&String::from_utf8_lossy(bytes)));
-        } else if self.is_text_type(path) || std::str::from_utf8(bytes).is_ok() {
+        } else if self.is_text_type(path) || std::str::from_utf8(bytes).is_ok() || find_encoding(bytes).is_some() {
+            found.extend(find_encoding(bytes));
             // No page is made of it, so everything else in it is seen.
-            found.extend(find(&file_text(bytes)).into_iter().filter(|h| matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched)));
+            found.extend(find(&String::from_utf8_lossy(bytes)).into_iter().filter(|h| matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched)));
         }
         // Comments are common in people's own notes and in templates.
-        found.retain(|h| doubtful || matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched));
+        found.retain(|h| doubtful || !matches!(h.kind, HiddenKind::Comment | HiddenKind::OutsideImage));
         found
     }
 
@@ -634,6 +635,14 @@ impl<B: Backend> Engine<B> {
             s.join(", ")
         };
         let mut found = self.hidden_in(path, vp.display_path.as_deref().unwrap_or(path), bytes, doubtful, find_hidden);
+        if followed && found.iter().any(|h| h.kind == HiddenKind::Encoding) {
+            return Err(unprocessable(
+                "NotUtf8",
+                format!("`{path}` was not saved, because it is marked as UTF-16."),
+                "Others follow what is in this folder, and programs can read such a file as different texts.",
+                "Save it as UTF-8",
+            ));
+        }
         if followed && found.iter().any(|h| h.kind == HiddenKind::Invisible) {
             found.retain(|h| h.kind == HiddenKind::Invisible);
             return Err(unprocessable(
@@ -647,12 +656,17 @@ impl<B: Backend> Engine<B> {
                 },
             ));
         }
+        let encoding = found.iter().any(|h| h.kind == HiddenKind::Encoding);
         Ok((!found.is_empty()).then(|| {
             ErrorPayload::new(
                 "HiddenText",
                 format!("Readers of `{path}` may not see all of it: {}.", list(found)),
                 "A model reads this text, but a rendered page does not show it.",
-                "Look at the file itself, and remove what should not be there",
+                if encoding {
+                    "Save it as UTF-8. Then this check can say more about it"
+                } else {
+                    "Look at the file itself, and remove what should not be there"
+                },
             )
         }))
     }
@@ -911,6 +925,11 @@ impl<B: Backend> Engine<B> {
         };
         self.settle_new_asset(ctx, domain, path, &mut r)?;
         Ok(r)
+    }
+
+    /// Secrets in a file, however a program reads it.
+    pub(crate) fn secrets_in(&self, path: &str, bytes: &[u8]) -> Vec<SecretFinding> {
+        scan_secret_bytes(bytes, self.is_markdown(path) || self.is_text_type(path) || self.described(path).is_some())
     }
 
     fn is_text_type(&self, path: &str) -> bool {

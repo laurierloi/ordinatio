@@ -188,9 +188,8 @@ untouched and reported. Headings are recognized in the `#` style only.
   meant to mislead an agent is for the reader to say.
   - *Searched:* names of files and folders, Markdown, its settings and those in a `.meta.yaml`, also where they spell a character
     as `"\u200B"`, and other files that are text. A file of one of the `allow_inline_text_types` is always taken for text,
-    also in UTF-16 if it starts with the mark of that encoding, as programs write it. Without the mark it counts as full of invisible characters.
-    Anyone can write the mark, so it does not count either if the file has invisible characters when it is read as UTF-8. Control characters
-    and a single soft hyphen are not judged in that reading, since real UTF-16 has them by chance.
+    and always read as UTF-8, by every check and wherever `ord` shows it. A file that is marked as UTF-16 can be read as two different
+    texts, so it is refused under `attest_globs` and gives a warning elsewhere. The search for secrets tries every reading.
   - *Where it shows:* whenever a document is saved, by `ord push`, `ord sync`, an import, a promotion or a restore, and in
     `ord lint`. The digest names it for proposals, updates from packs, and untrusted Markdown outside the inbox. It searches the first 256 KB of each, so that
     nobody has to wait for it, and marks a longer one.

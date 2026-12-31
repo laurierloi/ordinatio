@@ -2,9 +2,6 @@
 
 use ordinatio_core::ErrorPayload;
 use ordinatio_core::json::Json;
-use std::borrow::Cow;
-
-use crate::hidden::hides_in_utf_8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
@@ -118,48 +115,40 @@ pub fn scan_secrets(text: &str) -> Vec<Finding> {
     out
 }
 
-/// The text of a file, for reading and searching it. Some programs, such as spreadsheets, write
-/// UTF-16, and mark it in the first two bytes, which stay as U+FEFF. Whatever is no text in either
-/// encoding gets a sign for each part that cannot be read. Anyone can write the mark in front of
-/// UTF-8, so it does not count if that would keep hidden text from being found.
-pub fn file_text(b: &[u8]) -> Cow<'_, str> {
-    let read: fn([u8; 2]) -> u16 = match b {
-        [0xFF, 0xFE, ..] => u16::from_le_bytes,
-        [0xFE, 0xFF, ..] => u16::from_be_bytes,
-        _ => return String::from_utf8_lossy(b),
-    };
-    if hides_in_utf_8(b) {
-        return String::from_utf8_lossy(b);
+/// `scan_secrets` for the bytes of a file, which may not be UTF-8. Nobody can tell from them how a
+/// program will read them, so every way counts. With `text`, the name of the file says that it is
+/// one. In other files, only formats that chance does not produce count.
+pub fn scan_secret_bytes(b: &[u8], text: bool) -> Vec<Finding> {
+    let lossy = String::from_utf8_lossy(b);
+    let utf_8 = matches!(lossy, std::borrow::Cow::Borrowed(_));
+    if utf_8 && !b.contains(&0) {
+        return scan_secrets(&lossy);
     }
-    let (units, rest) = b.as_chunks::<2>();
-    let text = char::decode_utf16(units.iter().map(|u| read(*u))).collect::<Result<String, _>>();
-    text.ok().filter(|_| rest.is_empty()).map_or_else(|| String::from_utf8_lossy(b), Cow::Owned)
-}
-
-/// `scan_secrets` for a file that may not be UTF-8. Text in another encoding is checked like any
-/// text. In other files, only formats that chance does not produce count.
-pub fn scan_secret_bytes(b: &[u8]) -> Vec<Finding> {
-    if let Ok(t) = std::str::from_utf8(b) {
-        return scan_secrets(t);
-    }
-    let wide = |f: fn([u8; 2]) -> u16| {
-        let units = b[2..].as_chunks::<2>().0.iter().map(|p| f(*p));
-        char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<String>()
-    };
-    // The mark can also stand in front of UTF-8, so both readings count.
-    let marked = match b {
-        [0xFF, 0xFE, ..] => scan_secrets(&wide(u16::from_le_bytes)),
-        [0xFE, 0xFF, ..] => scan_secrets(&wide(u16::from_be_bytes)),
-        _ => vec![],
-    };
-    if !marked.is_empty() {
-        return marked;
-    }
-    let mut found = scan_secrets(&String::from_utf8_lossy(b));
-    if b.iter().any(|c| *c < 9) {
+    let text = text || utf_8;
+    let mut found = scan_secrets(&lossy);
+    if !text && b.iter().any(|c| *c < 9) {
         found.retain(|f| f.kind == "private key" || f.kind == "signed token (JWT)" || PREFIXES.iter().any(|p| p.kind == f.kind));
     }
+    let wide = |f: fn([u8; 2]) -> u16| {
+        let units = b.as_chunks::<2>().0.iter().map(|p| f(*p));
+        scan_secrets(&char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<String>())
+    };
+    if found.is_empty() && (text || is_marked_utf_16(b)) {
+        found = wide(u16::from_le_bytes);
+        if found.is_empty() {
+            found = wide(u16::from_be_bytes);
+        }
+        // Also where the pairs do not start at an even place.
+        if found.is_empty() {
+            found = scan_secrets(&lossy.replace('\0', ""));
+        }
+    }
     found
+}
+
+/// Whether a file starts with the two bytes with which programs mark UTF-16. They are never UTF-8.
+pub fn is_marked_utf_16(b: &[u8]) -> bool {
+    matches!(b, [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..])
 }
 
 type Hits = Vec<(usize, usize, &'static str)>;
