@@ -92,8 +92,16 @@ const PREFIXES: &[Prefix] = &[
 const SECRET_NAMES: &[&str] =
     &["SECRET", "TOKEN", "PASSWORD", "PASSWD", "PASSPHRASE", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY", "ENCRYPTION_KEY", "CREDENTIALS", "DATABASE_URL"];
 
-/// Returns every finding, in text order. Overlapping findings are reported once.
+/// Returns every finding, in text order. Overlapping findings are reported once, as one that covers
+/// all. An agent may have written the text, so the time must not grow faster than its length, also
+/// in one long line.
 pub fn scan_secrets(text: &str) -> Vec<Finding> {
+    scan(text, false)
+}
+
+/// With `known`, only formats that chance does not produce count. They are chosen before overlaps
+/// become one finding, so that nothing next to a key can hide it.
+fn scan(text: &str, known: bool) -> Vec<Finding> {
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let mut hits: Vec<(usize, usize, &'static str)> = Vec::new();
@@ -103,12 +111,25 @@ pub fn scan_secrets(text: &str) -> Vec<Finding> {
         assignment(line, &mut hits);
         url_password(line, &mut hits);
         numbers(line, &mut hits);
+        if known {
+            hits.retain(|(_, _, kind)| matches!(*kind, "private key" | "signed token (JWT)") || PREFIXES.iter().any(|p| p.kind == *kind));
+        }
         hits.sort();
-        let mut end = 0;
+        let (mut end, mut column) = (0, 1);
         for (a, b, kind) in hits {
             if a >= end {
+                column += line[end..a].chars().count();
+                let length = line[a..b].chars().count();
+                out.push(Finding { kind, line: n + 1, column, length });
+                column += length;
                 end = b;
-                out.push(Finding { kind, line: n + 1, column: line[..a].chars().count() + 1, length: line[a..b].chars().count() });
+            } else if b > end
+                && let Some(last) = out.last_mut()
+            {
+                let more = line[end..b].chars().count();
+                last.length += more;
+                column += more;
+                end = b;
             }
         }
     }
@@ -125,14 +146,7 @@ pub fn scan_secret_bytes(b: &[u8], text: bool) -> Vec<Finding> {
         return scan_secrets(&lossy);
     }
     let text = text || utf_8;
-    let known = |mut found: Vec<Finding>| {
-        found.retain(|f| f.kind == "private key" || f.kind == "signed token (JWT)" || PREFIXES.iter().any(|p| p.kind == f.kind));
-        found
-    };
-    let mut found = scan_secrets(&lossy);
-    if !text && b.iter().any(|c| *c < 9) {
-        found = known(found);
-    }
+    let mut found = scan(&lossy, !text && b.iter().any(|c| *c < 9));
     let wide = |f: fn([u8; 2]) -> u16| {
         let units = b.as_chunks::<2>().0.iter().map(|p| f(*p));
         scan_secrets(&char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<String>())
@@ -148,7 +162,7 @@ pub fn scan_secret_bytes(b: &[u8], text: bool) -> Vec<Finding> {
         }
     } else if found.is_empty() && b.contains(&0) {
         // The known formats have only letters that UTF-16 writes with a NUL.
-        found = known(scan_secrets(&lossy.replace('\0', "")));
+        found = scan(&lossy.replace('\0', ""), true);
     }
     found
 }
@@ -178,14 +192,19 @@ fn run(b: &[u8], from: usize, f: fn(u8) -> bool) -> usize {
 fn prefixed(line: &str, hits: &mut Hits) {
     let b = line.as_bytes();
     for p in PREFIXES {
+        // Where the last run ends, and the last finding. A run can have the prefix in it many times.
+        let (mut end, mut found) = (0, 0);
         for (a, _) in line.match_indices(p.prefix) {
-            if a > 0 && alnum(b[a - 1]) {
+            if a < found || a > 0 && alnum(b[a - 1]) {
                 continue;
             }
             let start = a + p.prefix.len();
-            let n = run(b, start, p.chars);
-            if n >= p.min && !is_placeholder(&line[start..start + n]) {
-                hits.push((a, start + n, p.kind));
+            if start >= end {
+                end = start + run(b, start, p.chars);
+            }
+            if end - start >= p.min && !is_placeholder(&line[start..end]) {
+                hits.push((a, end, p.kind));
+                found = end;
             }
         }
     }
@@ -215,6 +234,16 @@ fn jwt(line: &str, hits: &mut Hits) {
 /// `NAME=value` and `name: value`, where the name says it is a secret.
 fn assignment(line: &str, hits: &mut Hits) {
     let b = line.as_bytes();
+    // Where the last value without quotes ends. It can have many names in it.
+    let mut end = 0;
+    // The next digit and the next letter, which many values can share too.
+    let (mut digit, mut letter) = (0, 0);
+    let next = |at: &mut usize, from: usize, f: fn(&u8) -> bool| {
+        if *at < from {
+            *at = b[from..].iter().position(f).map_or(b.len(), |n| from + n);
+        }
+        *at
+    };
     for (i, &c) in b.iter().enumerate() {
         if c != b'=' && c != b':' {
             continue;
@@ -236,12 +265,16 @@ fn assignment(line: &str, hits: &mut Hits) {
             let n = b[v..].iter().position(|&x| x == q).unwrap_or(b.len() - v);
             &line[v..v + n]
         } else {
-            line[v..].split([' ', '\t', ',', ';', '`', ')']).next().unwrap_or("")
+            if v >= end {
+                end = line[v..].find([' ', '\t', ',', ';', '`', ')']).map_or(b.len(), |n| v + n);
+            }
+            &line[v..end]
         };
-        let mixed = value.bytes().any(|x| x.is_ascii_digit()) && value.bytes().any(|x| x.is_ascii_alphabetic());
+        let stop = v + value.len();
+        let mixed = next(&mut digit, v, u8::is_ascii_digit) < stop && next(&mut letter, v, u8::is_ascii_alphabetic) < stop;
         let strong = value.len() >= 8 && (!spaced || mixed);
         if strong && !is_placeholder(value) {
-            hits.push((v, v + value.len(), "secret value"));
+            hits.push((v, stop, "secret value"));
         }
     }
 }
@@ -264,11 +297,13 @@ fn url_password(line: &str, hits: &mut Hits) {
     }
 }
 
+/// Many long values can share one end, so only the beginning is searched for the words. A value of
+/// one repeated character is read to its end, which is before the next name or prefix.
 fn is_placeholder(v: &str) -> bool {
-    let l = v.to_ascii_lowercase();
-    let first = l.chars().next();
+    let first = v.chars().next().map(|c| c.to_ascii_lowercase());
+    let l = v[..v.floor_char_boundary(256)].to_ascii_lowercase();
     v.starts_with(['$', '<', '{', '%', '*', '['])
-        || l.chars().all(|c| Some(c) == first)
+        || v.chars().all(|c| Some(c.to_ascii_lowercase()) == first)
         || ["example", "changeme", "change-me", "change_me", "placeholder", "redacted", "xxxx", "your-", "your_", "..."].iter().any(|p| l.contains(p))
         || matches!(l.as_str(), "password" | "secret" | "token" | "pass" | "pwd")
 }
@@ -289,6 +324,7 @@ fn luhn(d: &[u8]) -> bool {
 /// Payment card numbers, and US or Canadian social numbers written with separators.
 fn numbers(line: &str, hits: &mut Hits) {
     let b = line.as_bytes();
+    let names_sin = line.contains("SIN");
     let mut i = 0;
     while i < b.len() {
         let inside = i > 0 && (alnum(b[i - 1]) || matches!(b[i - 1], b'.' | b'-' | b'_' | b'/'));
@@ -329,7 +365,7 @@ fn numbers(line: &str, hits: &mut Hits) {
             if area != 0 && area != 666 && area < 900 && group != 0 && serial != 0 {
                 hits.push((start, i, "US social security number"));
             }
-        } else if groups[..] == [3, 3, 3] && (sep == Some(b'-') || line.contains("SIN")) && digits[0] != 0 && digits[0] != 8 && luhn(&digits) {
+        } else if groups[..] == [3, 3, 3] && (sep == Some(b'-') || names_sin) && digits[0] != 0 && digits[0] != 8 && luhn(&digits) {
             hits.push((start, i, "Canadian social insurance number"));
         }
     }

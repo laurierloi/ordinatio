@@ -574,6 +574,13 @@ fn every_reading_of_a_file_is_searched_for_secrets() {
     for b in [le(&token), be(&token)] {
         assert!(!scan_secret_bytes(&b, false).is_empty());
     }
+    // Also next to something that only looks like a secret.
+    let token = "xoxb-1234567890-abcdefghijk";
+    for text in [format!("https://u:password=abcdefg1@{token}"), format!("SLACK_TOKEN=\"Bearer {token}\"")] {
+        for b in [[b"\x01\xe9", text.as_bytes()].concat(), [b"\0\x01\xe9", text.as_bytes()].concat()] {
+            assert!(!scan_secret_bytes(&b, false).is_empty(), "{text}");
+        }
+    }
     // Elsewhere, chance can look like a secret that only its name gives away.
     assert!(scan_secret_bytes(b"\x89PNG\0\x01 PASSWORD=hunter2hunter2abc\n\xff", false).is_empty());
 }
@@ -612,6 +619,9 @@ fn a_few_odd_bytes_hide_nothing() {
     let picture = [&b"\x89PNG\r\n\x1a\n"[..], &noise(1_000_000)].concat();
     assert!(is_known_binary("a.PNG", &picture) && !is_known_binary("a.canvas", &picture));
     assert!(find_hidden_in_other("a.png", &picture, true).is_empty());
+    for start in [&b"ID3\x04"[..], b"\xff\xfb\x90", b"\xff\xf3\x40", b"\xff\xe3\x18"] {
+        assert!(is_known_binary("a.mp3", start) && !is_known_binary("a.canvas", start));
+    }
     // Control characters do not make a text something else.
     assert!(invisible("a.canvas", &[&"\u{E0069}word\u{1}".repeat(50).into_bytes()[..], b"\xe9"].concat()));
     // An agent can write these too, so the time must not grow faster than their length.
@@ -622,5 +632,76 @@ fn a_few_odd_bytes_hide_nothing() {
             find_hidden_in_other(path, &b, false);
             assert!(start.elapsed().as_secs() < 3, "{unit:?} in {path} takes too long");
         }
+    }
+}
+
+#[test]
+fn a_long_secret_is_judged_whole() {
+    let (letters, same) = ("abcdefghij".repeat(60), "a".repeat(600));
+    for text in [
+        format!("password: \"{letters}42Hx\""),
+        format!("password: {letters}42Hx"),
+        format!("password: \"{}abc\"", "4".repeat(600)),
+        format!("PASSWORD={same}hunter2hunter2abc"),
+        format!("xoxb-{}1234567890-abcdefghij", "-".repeat(600)),
+    ] {
+        let found = scan_secrets(&text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert!(found[0].length >= 600, "{text}");
+    }
+    // Two that overlap are reported as one that covers both.
+    let two = "sk-ant-123-45-6789sk-ant-SG.SG.abcdefghijklmnopqrstuvwxyz0123456789abcdefghij";
+    let found = scan_secrets(two);
+    assert_eq!((found.len(), found[0].length), (1, two.len()));
+    // Still not a secret: one repeated character, a placeholder, and a word without a digit.
+    for text in [format!("PASSWORD={same}"), format!("PASSWORD=example{letters}1"), format!("password: \"{letters}\" 42")] {
+        assert!(scan_secrets(&text).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn the_search_for_secrets_stays_fast() {
+    // An agent can write each of these, also without a line end.
+    for unit in [
+        "xoxb-",
+        "xoxb-example-",
+        "glpat-",
+        "github_pat_",
+        "pypi-",
+        "SG.",
+        "sk-ant-sk-proj-",
+        "AIza-",
+        "eyJ.",
+        "eyJa.eyJb-",
+        "PASSWORD=",
+        "password=example=",
+        "password=\"",
+        "password='password=\"",
+        "password:",
+        "password:1",
+        "PASSWORD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "xoxb-----------------------------------------------------------------------------",
+        "PASSWORD=hunter2hunter2abc ",
+        "token: ",
+        "\" ",
+        "=",
+        "://a:b@",
+        "://a:bcd@x ",
+        "123 456 789 x ",
+        "123-45-6789 ",
+        "4111 1111 1111 1111 x ",
+        "1-",
+        "1",
+        "-----BEGIN ",
+        "é",
+    ] {
+        let text = unit.repeat(500_000 / unit.len());
+        let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).chain([0xFF]).collect();
+        let start = std::time::Instant::now();
+        scan_secrets(&text);
+        let one = start.elapsed().as_secs();
+        scan_secret_bytes(&wide, true);
+        scan_secret_bytes(&wide, false);
+        assert!(one < 3 && start.elapsed().as_secs() < 10, "{unit:?} takes too long");
     }
 }
