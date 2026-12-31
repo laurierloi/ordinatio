@@ -37,6 +37,12 @@ pub trait Backend: Send + Sync + Sized + 'static {
     fn newest(e: &Engine<Self>) -> StoreResult<Timestamp>;
     /// Writes a change and returns the number of its event, or 0.
     fn persist(e: &Engine<Self>, ctx: &CallerContext, c: Change<'_>) -> StoreResult<i64>;
+    /// Writes a file and its description. Where others write at the same time, both or none.
+    /// In a folder, only a crash can come in between, and the next sync brings them in line.
+    fn persist_both(e: &Engine<Self>, ctx: &CallerContext, first: Change<'_>, second: Change<'_>) -> StoreResult<i64> {
+        Self::persist(e, ctx, first)?;
+        Self::persist(e, ctx, second)
+    }
     /// Whether the document's visible file holds edits that are not stored.
     fn has_unsaved_edits(e: &Engine<Self>, d: &Document) -> StoreResult<bool>;
 }

@@ -32,40 +32,17 @@ impl Backend for Team {
 
     fn persist(e: &TeamEngine, ctx: &CallerContext, c: Change<'_>) -> StoreResult<i64> {
         match c {
-            Change::Save { rec, alias, bytes, .. } => {
-                e.step(Step::Checked)?;
-                e.blobs.put(bytes)?;
-                e.step(Step::BlobStored)?;
-                let sharer = may_share(ctx, &rec.owner_id).is_ok();
-                let alias = alias.map(AliasRecord::alias);
-                let seq = e.store.commit_atomic(
-                    ctx,
-                    &AtomicCommit {
-                        doc: &rec.document(),
-                        version: &rec.version(),
-                        derived: &e.derive(rec, bytes),
-                        alias: alias.as_ref(),
-                        expected_version_id: rec.parent_version_id.as_deref(),
-                        // Who may only edit the text leaves the shares alone.
-                        grants: sharer.then_some(&rec.grants),
-                        shares: sharer.then_some(&rec.shares),
-                        event: &rec.event(),
-                    },
-                )?;
-                e.step(Step::Indexed)?;
-                // Clean-up may have removed the object just before the transaction made
-                // it needed again. From now on it is in use, so this settles it.
-                if !e.blobs.has(&rec.sha256)? {
-                    e.blobs.put(bytes)?;
-                }
-                Ok(seq)
-            }
+            c @ Change::Save { .. } => e.save_all(ctx, vec![c]),
             Change::Delete(rec) => {
                 let expected = rec.parent_version_id.as_deref().unwrap_or_default();
                 e.store.soft_delete(ctx, &rec.uri, expected, &rec.version(), &rec.event())
             }
             Change::Feedback(f) => e.store.put_feedback(ctx, f).map(|()| 0),
         }
+    }
+
+    fn persist_both(e: &TeamEngine, ctx: &CallerContext, first: Change<'_>, second: Change<'_>) -> StoreResult<i64> {
+        e.save_all(ctx, vec![first, second])
     }
 
     fn has_unsaved_edits(_: &TeamEngine, _: &Document) -> StoreResult<bool> {
@@ -77,6 +54,45 @@ impl Backend for Team {
 pub type Unused = BTreeMap<String, Timestamp>;
 
 impl TeamEngine {
+    /// Stores all of these texts in one transaction. Returns the number of the last event.
+    fn save_all(&self, ctx: &CallerContext, all: Vec<Change<'_>>) -> StoreResult<i64> {
+        let mut parts = Vec::new();
+        for c in all {
+            let Change::Save { rec, alias, bytes, .. } = c else { unreachable!("only texts are stored together") };
+            self.step(Step::Checked)?;
+            self.blobs.put(bytes)?;
+            self.step(Step::BlobStored)?;
+            parts.push((rec, bytes, rec.document(), rec.version(), self.derive(rec, bytes), alias.map(AliasRecord::alias), rec.event()));
+        }
+        let commits: Vec<_> = parts
+            .iter()
+            .map(|(rec, _, doc, version, derived, alias, event)| {
+                // Who may only edit the text leaves the shares alone.
+                let sharer = may_share(ctx, &rec.owner_id).is_ok();
+                AtomicCommit {
+                    doc,
+                    version,
+                    derived,
+                    alias: alias.as_ref(),
+                    expected_version_id: rec.parent_version_id.as_deref(),
+                    grants: sharer.then_some(&rec.grants),
+                    shares: sharer.then_some(&rec.shares),
+                    event,
+                }
+            })
+            .collect();
+        let seq = self.store.commit_together(ctx, &commits)?;
+        self.step(Step::Indexed)?;
+        // Clean-up may have removed an object just before the transaction made it needed
+        // again. From now on it is in use, so this settles it.
+        for (rec, bytes, ..) in &parts {
+            if !self.blobs.has(&rec.sha256)? {
+                self.blobs.put(bytes)?;
+            }
+        }
+        Ok(seq)
+    }
+
     /// Removes expired documents. An edit, a pin or a promotion that comes first wins.
     pub fn reap(&self) -> StoreResult<Vec<String>> {
         let now = self.now();

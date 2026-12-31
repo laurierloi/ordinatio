@@ -335,3 +335,77 @@ fn care_of_a_team_database() {
     l.e.reject(&l.ctx(&me), &r.uri.to_string(), "too vague").unwrap();
     assert_eq!(l.save(&helper, "work/inbox/proposals/again.md", p, None).unwrap_err().error.code, "AlreadyRejected");
 }
+
+/// INV-07: who can see a file and its description changes for both or for neither, also when
+/// someone saves one of them in that moment.
+#[test]
+fn a_file_and_its_description_open_and_close_together() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let Some(mut l) = Lab::new("together") else { return };
+    let (me, helper) = (["user:me"], ["agent:helper", "user:me"]);
+    let (pic, meta) = ("work/assets/a.png", "work/assets/a.png.meta.yaml");
+    l.save(&me, pic, "pixels", None).unwrap();
+    l.save(&me, meta, "visibility: private\ntitle: The party\n", None).unwrap();
+    let info = format!("{} dbname=ordtest_together_{}", std::env::var("ORD_TEST_PG").unwrap(), std::process::id());
+    let sql = move |s: &str| assert!(Command::new("psql").args([&info, "-qc", s]).status().unwrap().success());
+    // Someone else changes one of the two after everything was checked, and before it is stored.
+    let (armed, on_text) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::Arc::new(AtomicBool::new(false)));
+    let (go, which, other) = (armed.clone(), on_text.clone(), sql.clone());
+    l.e.hook = Box::new(move |s| {
+        if s == Step::BlobStored && go.swap(false, Ordering::Relaxed) {
+            let path = if which.load(Ordering::Relaxed) { "assets/a.png.meta.yaml" } else { "assets/a.png" };
+            other(&format!("UPDATE documents SET current_version_id = '01J00000000000000000000000' WHERE path = '{path}'"));
+        }
+        Ok(())
+    });
+    let newest = |what: &str| l.e.find(&l.ctx(&me), what).unwrap().current_version_id;
+    let put_back = |p: &str, v: &str| sql(&format!("UPDATE documents SET current_version_id = '{v}' WHERE path = '{}'", p.split_once('/').unwrap().1));
+    let seen = || [pic, meta].map(|w| l.e.find(&l.ctx(&helper), w).is_ok());
+    let to = |n: &str| [l.e.grantee(n).unwrap()];
+    let share = || l.e.share(&l.ctx(&me), pic, &to("agent:helper"), false, false, true);
+    let unshare = || l.e.unshare(&l.ctx(&me), pic, &[], false, true);
+    let by_hand = |v: &str| {
+        let t = l.text(meta);
+        let new = t.replace("visibility: scoped", v).replace("visibility: shared", v).replace("visibility: private", v);
+        l.save(&me, meta, &new, Some(&newest(meta))).map(|_| ())
+    };
+    // Runs `f` while one of the two changes, for each of them.
+    let race = |f: &dyn Fn() -> CpResult<()>, stays: bool| {
+        for (what, text) in [(pic, false), (meta, true)] {
+            let v = newest(what);
+            on_text.store(text, Ordering::Relaxed);
+            armed.store(true, Ordering::Relaxed);
+            assert_eq!(f().unwrap_err().status, 409, "{what}");
+            put_back(what, &v);
+            assert_eq!(seen(), [stays, stays], "{what}");
+        }
+    };
+    race(&|| share().map(|_| ()), false);
+    assert_eq!(share().unwrap().changed.len(), 1);
+    assert_eq!(seen(), [true, true]);
+    assert!(share().unwrap().changed.is_empty());
+    race(&|| unshare().map(|_| ()), true);
+    assert_eq!(unshare().unwrap().changed.len(), 1);
+    assert_eq!(seen(), [false, false]);
+    assert!(unshare().unwrap().changed.is_empty());
+    by_hand("visibility: shared").unwrap();
+    assert_eq!(seen(), [true, true]);
+    race(&|| by_hand("visibility: private"), true);
+    by_hand("visibility: private").unwrap();
+    assert_eq!(seen(), [false, false]);
+
+    // What an earlier version left open is listed, and closed.
+    sql("UPDATE documents SET visibility = 'shared' WHERE path = 'assets/a.png.meta.yaml'");
+    assert_eq!(seen(), [false, true]);
+    let listed = l.e.shared_documents(&l.ctx(&me)).unwrap();
+    assert!(listed.iter().any(|d| d.item.path == meta), "{listed:?}");
+    assert_eq!(unshare().unwrap().changed.len(), 1);
+    assert_eq!(seen(), [false, false]);
+    // Taking rights away gives none, also when the description was the more private one.
+    sql("UPDATE documents SET visibility = 'shared' WHERE path = 'assets/a.png'");
+    l.e.unshare(&l.ctx(&me), pic, &to("user:guest"), false, true).unwrap();
+    assert_eq!(seen(), [true, false]);
+    // Sharing brings them together.
+    share().unwrap();
+    assert_eq!(seen(), [true, true]);
+}

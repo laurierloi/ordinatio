@@ -166,10 +166,24 @@ impl<B: Backend> Engine<B> {
 
     /// Adds a version that changes only who may see the document. Its text was checked
     /// when it was stored, so nothing in it can stand in the way of a revocation.
-    fn set_access(&self, ctx: &CallerContext, d: &Document, about: Option<Document>, shares: Vec<Share>) -> CpResult<()> {
-        let (visibility, grants) = Share::effect(&shares);
-        let ts = self.next_ts().map_err(store_error)?;
-        self.write_access(ctx, d, about, visibility, grants, shares, ts, ts).map_err(store_error)
+    /// A description says as much about a file as the file itself, so both change together.
+    fn set_access(&self, ctx: &CallerContext, d: &Document, shares: Vec<Share>, about: Option<(&Document, Vec<Share>)>) -> CpResult<()> {
+        (|| {
+            let ts = self.next_ts()?;
+            let part = |d: &Document, shares: Vec<Share>, at: Timestamp| {
+                let (visibility, grants) = Share::effect(&shares);
+                self.access_record(ctx, d, visibility, grants, shares, ts, at)
+            };
+            let Some((s, of_text)) = about else {
+                let (r, b) = part(d, shares, ts)?;
+                return self.write(ctx, &r, None, &b, Some(d), false, None);
+            };
+            let ((r, b), (file, bytes)) = (part(s, of_text, ts)?, part(d, shares, Timestamp(ts.0 + 1))?);
+            let first = Change::Save { rec: &r, alias: None, bytes: &b, before: Some(s), concurrent: false, disk: None };
+            B::persist_both(self, ctx, first, Change::Save { rec: &file, alias: None, bytes: &bytes, before: Some(d), concurrent: false, disk: None })
+        })()
+        .map(|_| ())
+        .map_err(store_error)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -177,19 +191,27 @@ impl<B: Backend> Engine<B> {
         &self,
         ctx: &CallerContext,
         d: &Document,
-        about: Option<Document>,
         visibility: Visibility,
         grants: Vec<DocumentGrant>,
         shares: Vec<Share>,
         decided: Timestamp,
         ts: Timestamp,
     ) -> StoreResult<()> {
-        // A description says as much about a file as the file itself.
-        let mut ts = ts;
-        if let Some(s) = about {
-            self.write_access(ctx, &s, None, visibility, grants.clone(), shares.clone(), decided, ts)?;
-            ts = self.next_ts()?;
-        }
+        let (r, bytes) = self.access_record(ctx, d, visibility, grants, shares, decided, ts)?;
+        self.write(ctx, &r, None, &bytes, Some(d), false, None).map(|_| ())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn access_record(
+        &self,
+        ctx: &CallerContext,
+        d: &Document,
+        visibility: Visibility,
+        grants: Vec<DocumentGrant>,
+        shares: Vec<Share>,
+        decided: Timestamp,
+        ts: Timestamp,
+    ) -> StoreResult<(UpsertRecord, Vec<u8>)> {
         let mut r = self.record_from_document(ctx, d, ts)?;
         let bytes = self.blobs.get(&d.blob_sha256)?.ok_or_else(|| StoreError::Corrupt(format!("object {} is missing", d.blob_sha256)))?;
         let text = if self.is_markdown(&d.path) {
@@ -207,8 +229,28 @@ impl<B: Backend> Engine<B> {
         r.deleted_at = d.deleted_at;
         r.sha256 = sha256::sha256_hex(&bytes);
         r.size_bytes = Some(bytes.len() as i64);
-        self.write(ctx, &r, None, &bytes, Some(d), false, None)?;
-        Ok(())
+        Ok((r, bytes))
+    }
+
+    /// Whether the description of a file can be seen by the same people as the file.
+    fn in_line(&self, ctx: &CallerContext, about: Option<&Document>, shares: &[Share]) -> CpResult<bool> {
+        let Some(s) = about else { return Ok(true) };
+        let (visibility, grants) = Share::effect(shares);
+        let now = self.store.grants(ctx, &s.uri).map_err(store_error)?;
+        Ok(s.visibility == visibility && now.len() == grants.len() && now.iter().all(|g| grants.contains(g)))
+    }
+
+    /// Takes access away from a file, and with it from its description. Nobody gets any that
+    /// they did not have, also if the two differed before.
+    fn narrow(&self, ctx: &CallerContext, d: &Document, about: Option<&Document>, left: Vec<Share>) -> CpResult<()> {
+        let of_text = about.map(|s| self.narrowed(ctx, s, &left).map(|x| (s, x))).transpose()?;
+        self.set_access(ctx, d, left, of_text)
+    }
+
+    fn narrowed(&self, ctx: &CallerContext, about: &Document, left: &[Share]) -> CpResult<Vec<Share>> {
+        let now = self.shares_now(ctx, about).map_err(store_error)?;
+        let had = |s: &Share| now.iter().any(|n| n.with == s.with && n.id == s.id && (n.can_write || !s.can_write));
+        Ok(left.iter().filter(|s| had(s)).cloned().collect())
     }
 
     /// The documents that a share of `what` covers, and the name of its origin.
@@ -404,14 +446,15 @@ impl<B: Backend> Engine<B> {
                 }
             }
         }
-        if shares == recorded || shares.is_empty() {
+        if shares.is_empty() || shares == recorded && self.in_line(ctx, about.as_ref(), &shares)? {
             r.unchanged.push(shown(d));
             return Ok(());
         }
         let (visibility, grants) = Share::effect(&shares);
         self.warn_unreachable(d, visibility, &grants, with, r);
         r.changed.push(item(d, visibility, &shares));
-        if apply { self.set_access(ctx, d, about, shares) } else { Ok(()) }
+        let of_text = about.as_ref().map(|s| (s, shares.clone()));
+        if apply { self.set_access(ctx, d, shares, of_text) } else { Ok(()) }
     }
 
     /// Sharing lifts one barrier. Others may remain, such as a missing domain.
@@ -500,12 +543,18 @@ impl<B: Backend> Engine<B> {
             let mut left = self.shares_now(ctx, d).map_err(store_error)?;
             let n = left.len();
             left.retain(|s| !named(s));
-            if left.len() == n && (d.visibility == Visibility::Private || !with.is_empty()) {
+            let about = self.description_of(ctx, d).map_err(store_error)?;
+            // An earlier version could leave a description open whose file is not.
+            let closed = match &about {
+                Some(s) => self.in_line(ctx, Some(s), &self.narrowed(ctx, s, &left)?)?,
+                None => true,
+            };
+            if left.len() == n && closed && (d.visibility == Visibility::Private || !with.is_empty()) {
                 r.unchanged.push(shown(d));
             } else {
                 r.changed.push(item(d, Share::effect(&left).0, &left));
                 if apply {
-                    self.set_access(ctx, d, self.description_of(ctx, d).map_err(store_error)?, left)?;
+                    self.narrow(ctx, d, about.as_ref(), left)?;
                 }
             }
         }
@@ -527,7 +576,7 @@ impl<B: Backend> Engine<B> {
             }
             r.changed.push(i);
             if apply {
-                self.set_access(ctx, d, self.description_of(ctx, d).map_err(store_error)?, left)?;
+                self.narrow(ctx, d, self.description_of(ctx, d).map_err(store_error)?.as_ref(), left)?;
             }
         }
         Ok(r)
@@ -540,9 +589,18 @@ impl<B: Backend> Engine<B> {
             if self.subject_of(ctx, d.clone()).map_err(store_error)?.uri != d.uri {
                 continue;
             }
-            if d.visibility == Visibility::Private || may_share(ctx, &d.owner_id).is_err() || !ctx.domains.contains(&d.domain) {
+            if may_share(ctx, &d.owner_id).is_err() || !ctx.domains.contains(&d.domain) {
                 continue;
             }
+            // A description that an earlier version left open counts for its file.
+            let d = if d.visibility == Visibility::Private {
+                match self.description_of(ctx, &d).map_err(store_error)? {
+                    Some(s) if s.visibility != Visibility::Private => s,
+                    _ => continue,
+                }
+            } else {
+                d
+            };
             let shares = self.store.share_state(ctx, &d.uri).map_err(store_error)?;
             let effective = self.shares_now(ctx, &d).map_err(store_error)?;
             out.push(SharedDocument { item: item(&d, d.visibility, &effective), shares });
@@ -565,8 +623,11 @@ impl Engine {
             let (grants, shares) = (self.store.grants(ctx, &d.uri)?, self.store.share_state(ctx, &d.uri)?);
             let ts = self.next_ts()?;
             let decided = self.store.decided_at(d.uri.ulid())?.unwrap_or(ts);
-            let about = self.description_of(ctx, &d)?;
-            self.write_access(ctx, &d, about, d.visibility, grants, shares, decided, ts)?;
+            if let Some(s) = self.description_of(ctx, &d)? {
+                self.write_access(ctx, &s, d.visibility, grants.clone(), shares.clone(), decided, ts)?;
+            }
+            let ts = self.next_ts()?;
+            self.write_access(ctx, &d, d.visibility, grants, shares, decided, ts)?;
             out.push(shown(&d));
         }
         Ok(out)

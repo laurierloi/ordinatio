@@ -722,77 +722,7 @@ impl MetadataStore for PostgresStore {
     }
 
     fn commit_atomic(&self, ctx: &CallerContext, a: &AtomicCommit<'_>) -> Res<i64> {
-        self.with(ctx, a.version.created_at, |c| {
-            let d = a.doc;
-            c.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 7))", &[t(&d.blob_sha256)])?;
-            match a.expected_version_id {
-                None => {
-                    if let Some(v) = current(c, &d.uri)? {
-                        return Err(StoreError::Conflict { current: Some(v) });
-                    }
-                    if c.query("SELECT app.address_used($1)", &[t(&d.uri)])?[0][0].as_deref() == Some("t") {
-                        return Err(StoreError::PathTaken);
-                    }
-                    insert_document(c, d, a.derived)?;
-                }
-                Some(v) => {
-                    let from = a.alias.map_or(&d.uri, |x| &x.alias_uri);
-                    if a.alias.is_some_and(|x| x.canonical_uri != d.uri) {
-                        return Err(StoreError::AliasCycle);
-                    }
-                    match current(c, from)? {
-                        Some(now) if now == v => {}
-                        other => return Err(StoreError::Conflict { current: other }),
-                    }
-                    let cols: Vec<&str> = WRITE_COLS.split(", ").map(str::trim).collect();
-                    let sets: Vec<String> = cols.iter().enumerate().map(|(i, n)| format!("{n} = ${}", i + 1)).collect();
-                    let sql =
-                        format!("UPDATE documents SET {}, search_tsv = {} WHERE uri = ${} AND current_version_id = ${}", sets.join(", "), tsv(), N + 1, N + 2);
-                    let mut p = values(d, a.derived);
-                    p.extend([t(from), t(v)]);
-                    if c.execute(&sql, &p)? == 0 {
-                        // Either someone was faster while this waited for the row, or the
-                        // caller may read the document but not change it.
-                        return Err(match current(c, from)? {
-                            Some(now) if now == v => StoreError::Denied("the document is read-only for this caller".into()),
-                            other => StoreError::Conflict { current: other },
-                        });
-                    }
-                    if let Some(x) = a.alias {
-                        c.query("SELECT app.add_alias($1, $2, $3, $4)", &[t(&x.alias_uri), t(&x.canonical_uri), t(x.reason), t(x.created_at)])?;
-                    }
-                }
-            }
-            put_version(c, &d.uri, a.version)?;
-            if let Some(g) = a.grants {
-                let now: Vec<(String, String, bool)> = c
-                    .query("SELECT grantee_kind, grantee_id, can_write FROM app.grants_of($1)", &[t(&d.uri)])?
-                    .into_iter()
-                    .map(|r| {
-                        let mut k = Cur::new(r);
-                        Ok((k.text()?, k.text()?, k.flag()))
-                    })
-                    .collect::<Res<_>>()?;
-                let want: Vec<(String, String, bool)> = g.iter().map(|g| (g.grantee_kind.to_string(), g.grantee_id.clone(), g.can_write)).collect();
-                // Saving unchanged grants needs no right to change them.
-                if now.len() != want.len() || !want.iter().all(|w| now.contains(w)) {
-                    let col = |f: &dyn Fn(&(String, String, bool)) -> String| Some(array(want.iter().map(f)));
-                    c.query("SELECT app.set_grants($1, $2, $3, $4)", &[t(&d.uri), col(&|w| w.0.clone()), col(&|w| w.1.clone()), col(&|w| w.2.to_string())])?;
-                }
-            }
-            if let Some(want) = a.shares {
-                let now = shares_of(c, &d.uri)?;
-                for x in now.iter().filter(|x| !want.contains(x)) {
-                    let key = [t(&d.uri), t(x.with), t(&x.id), t(&x.via)];
-                    c.execute("DELETE FROM document_shares WHERE (uri, grantee_kind, grantee_id, via) = ($1, $2, $3, $4)", &key)?;
-                }
-                for x in want.iter().filter(|x| !now.contains(x)) {
-                    put_share(c, &d.uri, x)?;
-                }
-            }
-            put_children(c, d, a.derived)?;
-            put_event(c, a.event)
-        })
+        self.commit_together(ctx, std::slice::from_ref(a))
     }
 
     fn soft_delete(&self, ctx: &CallerContext, uri: &Uri, expected: &str, v: &DocumentVersion, e: &DomainEvent) -> Res<i64> {
@@ -863,6 +793,78 @@ impl MetadataStore for PostgresStore {
                 .collect()
         })
     }
+}
+
+/// Writes one document inside a transaction.
+fn commit_one(c: &mut Connection, a: &AtomicCommit<'_>) -> Res<i64> {
+    let d = a.doc;
+    c.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 7))", &[t(&d.blob_sha256)])?;
+    match a.expected_version_id {
+        None => {
+            if let Some(v) = current(c, &d.uri)? {
+                return Err(StoreError::Conflict { current: Some(v) });
+            }
+            if c.query("SELECT app.address_used($1)", &[t(&d.uri)])?[0][0].as_deref() == Some("t") {
+                return Err(StoreError::PathTaken);
+            }
+            insert_document(c, d, a.derived)?;
+        }
+        Some(v) => {
+            let from = a.alias.map_or(&d.uri, |x| &x.alias_uri);
+            if a.alias.is_some_and(|x| x.canonical_uri != d.uri) {
+                return Err(StoreError::AliasCycle);
+            }
+            match current(c, from)? {
+                Some(now) if now == v => {}
+                other => return Err(StoreError::Conflict { current: other }),
+            }
+            let cols: Vec<&str> = WRITE_COLS.split(", ").map(str::trim).collect();
+            let sets: Vec<String> = cols.iter().enumerate().map(|(i, n)| format!("{n} = ${}", i + 1)).collect();
+            let sql = format!("UPDATE documents SET {}, search_tsv = {} WHERE uri = ${} AND current_version_id = ${}", sets.join(", "), tsv(), N + 1, N + 2);
+            let mut p = values(d, a.derived);
+            p.extend([t(from), t(v)]);
+            if c.execute(&sql, &p)? == 0 {
+                // Either someone was faster while this waited for the row, or the
+                // caller may read the document but not change it.
+                return Err(match current(c, from)? {
+                    Some(now) if now == v => StoreError::Denied("the document is read-only for this caller".into()),
+                    other => StoreError::Conflict { current: other },
+                });
+            }
+            if let Some(x) = a.alias {
+                c.query("SELECT app.add_alias($1, $2, $3, $4)", &[t(&x.alias_uri), t(&x.canonical_uri), t(x.reason), t(x.created_at)])?;
+            }
+        }
+    }
+    put_version(c, &d.uri, a.version)?;
+    if let Some(g) = a.grants {
+        let now: Vec<(String, String, bool)> = c
+            .query("SELECT grantee_kind, grantee_id, can_write FROM app.grants_of($1)", &[t(&d.uri)])?
+            .into_iter()
+            .map(|r| {
+                let mut k = Cur::new(r);
+                Ok((k.text()?, k.text()?, k.flag()))
+            })
+            .collect::<Res<_>>()?;
+        let want: Vec<(String, String, bool)> = g.iter().map(|g| (g.grantee_kind.to_string(), g.grantee_id.clone(), g.can_write)).collect();
+        // Saving unchanged grants needs no right to change them.
+        if now.len() != want.len() || !want.iter().all(|w| now.contains(w)) {
+            let col = |f: &dyn Fn(&(String, String, bool)) -> String| Some(array(want.iter().map(f)));
+            c.query("SELECT app.set_grants($1, $2, $3, $4)", &[t(&d.uri), col(&|w| w.0.clone()), col(&|w| w.1.clone()), col(&|w| w.2.to_string())])?;
+        }
+    }
+    if let Some(want) = a.shares {
+        let now = shares_of(c, &d.uri)?;
+        for x in now.iter().filter(|x| !want.contains(x)) {
+            let key = [t(&d.uri), t(x.with), t(&x.id), t(&x.via)];
+            c.execute("DELETE FROM document_shares WHERE (uri, grantee_kind, grantee_id, via) = ($1, $2, $3, $4)", &key)?;
+        }
+        for x in want.iter().filter(|x| !now.contains(x)) {
+            put_share(c, &d.uri, x)?;
+        }
+    }
+    put_children(c, d, a.derived)?;
+    put_event(c, a.event)
 }
 
 impl SharedStore for PostgresStore {
@@ -1026,6 +1028,12 @@ impl PostgresStore {
                        AND q.source_uri <> $1 AND d.deleted_at IS NULL AND (q.predicate = $2 OR d.tier = 'canonical') LIMIT 1";
             Ok(!c.query(sql, &[t(uri), t(derived_predicate)])?.is_empty())
         })
+    }
+
+    /// Writes several documents, or none of them if one is stale. Returns the last event.
+    pub fn commit_together(&self, ctx: &CallerContext, all: &[AtomicCommit<'_>]) -> Res<i64> {
+        let Some(first) = all.first() else { return Ok(0) };
+        self.with(ctx, first.version.created_at, |c| all.iter().try_fold(0, |_, a| commit_one(c, a)))
     }
 
     /// Erases a document with all its versions. Only the fact that it existed remains.
