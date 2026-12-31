@@ -5,6 +5,7 @@
 //! caller then leaves the file untouched. Each top-level key records its lines, so
 //! healing can edit one key and keep every other byte.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -216,19 +217,11 @@ impl Parser {
         match t.as_bytes()[0] {
             b'|' | b'>' => self.block_scalar(t, parent),
             b'"' | b'\'' | b'[' | b'{' => {
-                let mut text = t.to_owned();
-                loop {
-                    match Flow::parse(&text, line, depth)? {
-                        Some(v) => return Ok(v),
-                        // Unfinished: a flow value may continue on the next lines.
-                        None if self.i < self.lines.len() && self.i - line < 1000 => {
-                            text.push(' ');
-                            text.push_str(self.lines[self.i].trim());
-                            self.i += 1;
-                        }
-                        None => return err(line, "unterminated quoted text or bracket"),
-                    }
-                }
+                // A flow value may continue on the next lines.
+                let end = self.lines.len().min(line + 1000);
+                let (v, used) = Flow::parse(t, &self.lines[self.i..end], line, depth)?;
+                self.i += used;
+                v.map_or_else(|| err(line, "unterminated quoted text or bracket"), Ok)
             }
             b'&' | b'*' | b'!' | b'%' | b'@' | b'`' | b',' | b']' | b'}' => err(line, format!("`{}` must be quoted here", t.chars().next().unwrap_or(' '))),
             _ => {
@@ -325,7 +318,7 @@ fn has_key_sep(s: &str) -> bool {
 /// Splits `key: rest`. Returns `None` when the text is not a mapping entry.
 fn split_key(t: &str, line: usize) -> Res<Option<(String, &str)>> {
     if let Some(q) = t.chars().next().filter(|c| matches!(c, '"' | '\'')) {
-        let mut f = Flow { s: t, i: 0, line };
+        let mut f = Flow { s: t.into(), i: 0, line, more: &[], used: 0 };
         let Some(k) = f.quoted(q)? else {
             return Ok(None);
         };
@@ -371,31 +364,52 @@ fn plain(s: &str) -> Value {
     Value::Str(s.to_owned())
 }
 
+/// Reads a value from the text `s`. When that ends too early, the next line is added to it and
+/// reading goes on from there. To start again would take time that grows with the square of the
+/// lines, and an agent can write many.
 struct Flow<'a> {
-    s: &'a str,
+    s: Cow<'a, str>,
     i: usize,
     line: usize,
+    more: &'a [String],
+    /// How many lines of `more` were added.
+    used: usize,
 }
 
-impl Flow<'_> {
-    /// Parses one complete flow value; `Ok(None)` means more input is needed.
-    fn parse(s: &str, line: usize, depth: usize) -> Res<Option<Value>> {
-        let mut f = Flow { s, i: 0, line };
+impl<'a> Flow<'a> {
+    /// Parses one complete flow value, and says how many lines of `more` it took. There is no
+    /// value if they end before it does.
+    fn parse(s: &'a str, more: &'a [String], line: usize, depth: usize) -> Res<(Option<Value>, usize)> {
+        let mut f = Flow { s: s.into(), i: 0, line, more, used: 0 };
         let Some(v) = f.value(depth)? else {
-            return Ok(None);
+            return Ok((None, f.used));
         };
-        let tail = &s[f.i..];
+        let tail = &f.s[f.i..];
         if !strip_comment(tail).trim().is_empty() || tail.starts_with('#') {
             return err(line, "unexpected text after the value");
         }
-        Ok(Some(v))
+        Ok((Some(v), f.used))
+    }
+
+    /// Whether there is anything left to read, for which it adds a line if it has to. Only
+    /// inside a value that has not ended.
+    fn has_more(&mut self) -> bool {
+        if self.i < self.s.len() {
+            return true;
+        }
+        let Some(l) = self.more.get(self.used) else { return false };
+        let s = self.s.to_mut();
+        s.push(' ');
+        s.push_str(l.trim());
+        self.used += 1;
+        true
     }
 
     fn peek(&self) -> Option<u8> {
         self.s.as_bytes().get(self.i).copied()
     }
     fn ws(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t')) {
+        while self.has_more() && matches!(self.peek(), Some(b' ' | b'\t')) {
             self.i += 1;
         }
     }
@@ -477,9 +491,9 @@ impl Flow<'_> {
             Some(b'&' | b'*' | b'!' | b'%' | b'@' | b'`' | b',' | b']' | b'}' | b'#') => err(self.line, "this character must be quoted"),
             Some(_) => {
                 let start = self.i;
-                let b = self.s.as_bytes();
-                while let Some(c) = self.peek() {
-                    let next = b.get(self.i + 1);
+                while self.has_more() {
+                    let b = self.s.as_bytes();
+                    let (c, next) = (b[self.i], b.get(self.i + 1));
                     let key_end = c == b':' && next.is_none_or(|n| matches!(n, b' ' | b',' | b']' | b'}'));
                     let comment = c == b'#' && b[self.i - 1] == b' ';
                     if matches!(c, b',' | b'[' | b']' | b'{' | b'}') || key_end || comment {
@@ -509,27 +523,33 @@ impl Flow<'_> {
         }
     }
 
+    fn next_char(&mut self) -> Option<char> {
+        let c = self.s[self.i..].chars().next()?;
+        self.i += c.len_utf8();
+        Some(c)
+    }
+
     fn quoted(&mut self, q: char) -> Res<Option<String>> {
         let mut out = String::new();
-        let mut it = self.s[self.i + 1..].char_indices().peekable();
-        let base = self.i + 1;
-        while let Some((k, c)) = it.next() {
+        self.i += 1;
+        while self.has_more() {
+            let Some(c) = self.next_char() else { break };
             if c == q {
-                if q == '\'' && it.peek().is_some_and(|x| x.1 == '\'') {
-                    it.next();
+                if q == '\'' && self.peek() == Some(b'\'') {
+                    self.i += 1;
                     out.push('\'');
                     continue;
                 }
-                self.i = base + k + 1;
                 return Ok(Some(out));
             }
             if c != '\\' || q == '\'' {
                 out.push(c);
                 continue;
             }
-            let Some((_, e)) = it.next() else {
-                return Ok(None);
-            };
+            if !self.has_more() {
+                break;
+            }
+            let Some(e) = self.next_char() else { break };
             let hex = match e {
                 'n' => {
                     out.push('\n');
@@ -557,7 +577,8 @@ impl Flow<'_> {
                 _ => return err(self.line, format!("unsupported escape `\\{e}`")),
             };
             if hex > 0 {
-                let h: String = it.by_ref().take(hex).map(|x| x.1).collect();
+                // A code does not go on in the next line.
+                let h: String = (0..hex).map_while(|_| self.next_char()).collect();
                 let c = u32::from_str_radix(&h, 16).ok().and_then(char::from_u32);
                 let Some(c) = c.filter(|_| h.len() == hex) else {
                     return err(self.line, "invalid escape");

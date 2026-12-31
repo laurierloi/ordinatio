@@ -38,4 +38,12 @@ fn hostile_input_stays_fast() {
         let _ = common::heal(&s, "a.md");
         assert!(t.elapsed().as_secs() < 4, "{fm:?}");
     }
+    // Values that go on over as many lines as they may.
+    for (open, line, close) in [("[", "\"a, b\",\n", "]"), ("\"", "\\\\ a\n", "\""), ("{x: [", "a\n", "]}")] {
+        let one = |i: usize| format!("k{i}: {open}{}{close}", line.repeat(990));
+        let s = format!("---\n{}\n---\n", (0..100).map(one).collect::<Vec<_>>().join("\n"));
+        let t = Instant::now();
+        assert!(common::heal(&s, "a.md").is_ok(), "{open:?}");
+        assert!(t.elapsed().as_secs() < 4, "{open:?}");
+    }
 }

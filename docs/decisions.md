@@ -165,7 +165,9 @@ untouched and reported. Headings are recognized in the `#` style only.
   - *What it must not read:* `ord approve --cloud` leaves out what no model in the cloud may read (`model_policy`), in the list, for
     one request, and when it approves. The skill tells the helper to use it, but nothing forces it to: with the sign-in of a person,
     `ord` does not know that a model asks. Texts are `local_only` unless a setting says otherwise, so a helper in the cloud sees only
-    what you opened to such models.
+    what you opened to such models. Of any other request it sees who asked, the risk, the address of the request, the name of the
+    command, and the address of the document or the name of the action, but these last two only if the command is one that `ord request`
+    could have written. An address holds the type of its document, which its author chooses unless the domain has `allowed_types`.
   - *What stays of a decision:* who made it, when, the reason of a rejection, and the `--note` of an approval. `ord log <request>` shows
     it to whoever asked, and to whoever may bring the request back. A note is the helper's own account, not proof. Neither may contain secrets.
 - **Accepting shows the text first.** `ord promote … --attest-trust` without `--version` only shows it, and prints the command
@@ -185,7 +187,8 @@ untouched and reported. Headings are recognized in the `#` style only.
   they have an effect. Soft hyphens and rare variants of Chinese characters count as invisible too. Whether a visible sentence is
   meant to mislead an agent is for the reader to say.
   - *Searched:* names of files and folders, Markdown, its settings and those in a `.meta.yaml`, also where they spell a character
-    as `"\u200B"`, and other files that are text. A file of one of the `allow_inline_text_types` is always taken for text.
+    as `"\u200B"`, and other files that are text. A file of one of the `allow_inline_text_types` is always taken for text,
+    also in UTF-16 if it starts with the mark of that encoding, as programs write it. Without the mark it counts as full of invisible characters.
   - *Where it shows:* whenever a document is saved, by `ord push`, `ord sync`, an import, a promotion or a restore, and in
     `ord lint`. The digest names it for proposals, updates from packs, and untrusted Markdown outside the inbox. It searches the first 256 KB of each, so that
     nobody has to wait for it, and marks a longer one.

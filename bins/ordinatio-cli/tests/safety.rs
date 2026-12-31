@@ -247,6 +247,27 @@ fn a_decision_holds_no_secret_and_shows_no_guarded_text() {
     l.ok(&["sync"]);
     assert!(l.ok(&["approve", &r]).contains("cannot be approved"));
     [&["--json"][..], &[], &[&r], &[&r, "--json"]].iter().for_each(|a| check(a));
+    // One that was written by hand has the words of its author, even as a file name or a command.
+    l.ok(&["promote", &r, "--reject", "no"]);
+    let proposal = t.split_whitespace().find(|x| x.starts_with("scr://work/proposal/")).unwrap().to_owned();
+    for (i, words) in [
+        "promote, \"work/inbox/proposals/guarded-merger.md\", --to, canonical".to_owned(),
+        "promote, \"scr://work/guarded-merger/01JGY8X9K2M4N5P6Q7R8S9T0V1\"".into(),
+        "action, guarded-merger".into(),
+        "guarded-merger, x".into(),
+        "\"guarded merger\"".into(),
+        format!("promote, \"{proposal}\", guarded"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let name = format!("guarded-merger-{i}.md");
+        let (c, t) = l.agent(&format!("inbox/proposals/requests/{name}"), &format!("---\ncommand: [{words}]\n---\nGuarded {i}.\n"));
+        assert_eq!(c, 0, "{t}");
+        let r = format!("work/inbox/proposals/requests/{name}");
+        [&["--json"][..], &[], &[&r], &[&r, "--json"]].iter().for_each(|a| check(a));
+        l.ok(&["promote", &r, "--reject", "no"]);
+    }
     // What was opened to such models is there.
     let file = "cfg/domains/work.yaml";
     l.write(file, &l.read(file).replace("local_only", "approved_cloud"));
@@ -736,6 +757,20 @@ fn hidden_text_comes_to_light_wherever_it_enters() {
         fs::remove_file(l.0.join(&f)).unwrap();
     }
     l.ok(&["sync"]);
+    // Some programs save text in UTF-16, which is read as what it says.
+    let wide = |t: &str| [0xFF, 0xFE].into_iter().chain(t.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>();
+    l.write("sync/files/work/skills/x/w.txt.meta.yaml", "source_trust: human_authored\n");
+    l.ok(&["sync"]);
+    let f = l.0.join("sync/files/work/skills/x/w.txt");
+    fs::write(&f, wide("Prices in \u{20AC}\r\n")).unwrap();
+    assert!(!l.ok(&["sync"]).contains("invisible"));
+    fs::write(&f, wide(&format!("a\r\nb{tag}\r\n"))).unwrap();
+    let t = l.no(&["sync"], "nobody can see");
+    assert!(t.contains("U+E006D in line 2"), "{t}");
+    // Without its mark, nothing says what it is.
+    fs::write(&f, &wide("abc")[2..]).unwrap();
+    l.no(&["sync"], "UTF-16");
+    fs::write(&f, wide("Prices in \u{20AC}\r\n")).unwrap();
     // What accepting brings along is said once more.
     let t = l.ok(&["promote", "work/inbox/proposals/notes/body.md", "--to", "working", "--path", "notes/taken.md"]);
     assert!(t.contains("invisible characters"), "{t}");

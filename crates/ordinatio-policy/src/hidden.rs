@@ -298,12 +298,15 @@ fn escaped(text: &str) -> Vec<(usize, HiddenKind, char)> {
             continue;
         }
         let shown: BTreeSet<char> = invisible(raw).into_iter().map(|x| x.1).collect();
-        let comment = raw.contains("<!--");
+        let written = raw.contains("<!--");
         let mut found = vec![&e.key[..]];
         strings(&e.value, &mut found);
         for s in found {
             out.extend(invisible(s).into_iter().find(|x| !shown.contains(&x.1)).map(|x| (at(e.lines.start), HiddenKind::Invisible, x.1)));
-            if !comment && s.contains("<!--") {
+            // One that is written out is found in the text itself, unless it is shown as code. Then
+            // it must not hide another one beside it. Lists show the value as one line.
+            let comment = || !written || !prose_comments(&format!("- {}", s.split_whitespace().collect::<Vec<_>>().join(" "))).is_empty();
+            if s.contains("<!--") && comment() {
                 out.push((at(e.lines.start), HiddenKind::Comment, ' '));
             }
             if !outside_images(s).is_empty() {
