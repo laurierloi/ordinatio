@@ -408,4 +408,58 @@ fn a_file_and_its_description_open_and_close_together() {
     // Sharing brings them together.
     share().unwrap();
     assert_eq!(seen(), [true, true]);
+    // A description that is open to more people than its file is listed on its own.
+    unshare().unwrap();
+    share().unwrap();
+    let listed = || l.e.shared_documents(&l.ctx(&me)).unwrap().into_iter().map(|d| (d.item.path, d.item.shared_with)).collect::<Vec<_>>();
+    assert_eq!(listed(), [(pic.to_owned(), vec!["agent:helper".to_owned()])]);
+    sql("UPDATE documents SET visibility = 'shared' WHERE path = 'assets/a.png.meta.yaml'");
+    let of_text = vec!["everyone".to_owned(), "agent:helper".to_owned()];
+    assert_eq!(listed(), [(pic.to_owned(), vec!["agent:helper".to_owned()]), (meta.to_owned(), of_text)]);
+    // One that is open to fewer people is not.
+    sql("UPDATE documents SET visibility = 'scoped' WHERE path = 'assets/a.png.meta.yaml'");
+    sql("UPDATE documents SET visibility = 'shared' WHERE path = 'assets/a.png'");
+    assert_eq!(listed().len(), 1);
+}
+
+/// Sharing a file and saving its description at the same moment: one of them wins, and
+/// neither waits for the other until the database has to end one.
+#[test]
+fn a_share_and_a_save_never_block_each_other() {
+    use std::sync::{Arc, Barrier, atomic::AtomicBool, atomic::Ordering};
+    let Some(mut l) = Lab::new("order") else { return };
+    let me = ["user:me"];
+    let (pic, meta) = ("work/assets/a.png", "work/assets/a.png.meta.yaml");
+    l.save(&me, pic, "pixels", None).unwrap();
+    l.save(&me, meta, "visibility: private\ntitle: The party\n", None).unwrap();
+    // Each of the two stores two texts, so both begin their transaction together.
+    let (racing, both) = (Arc::new(AtomicBool::new(false)), Barrier::new(2));
+    let go = racing.clone();
+    l.e.hook = Box::new(move |s| {
+        if s == Step::BlobStored && go.load(Ordering::Relaxed) {
+            both.wait();
+        }
+        Ok(())
+    });
+    let l = &l;
+    let to = [l.e.grantee("agent:helper").unwrap()];
+    for _ in 0..30 {
+        let new = l.text(meta).replace("visibility: private", "visibility: shared");
+        let base = l.e.find(&l.ctx(&me), meta).unwrap().current_version_id;
+        racing.store(true, Ordering::Relaxed);
+        let (a, b) = std::thread::scope(|s| {
+            let a = s.spawn(|| l.e.share(&l.ctx(&me), pic, &to, false, false, true).map(|_| ()));
+            let b = s.spawn(|| l.save(&me, meta, &new, Some(&base)).map(|_| ()));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        racing.store(false, Ordering::Relaxed);
+        assert_ne!(a.is_ok(), b.is_ok(), "{a:?} {b:?}");
+        // The loser learns which version won. After a deadlock, the database cannot tell.
+        let lost = a.and(b).unwrap_err();
+        let won = lost.error.details.as_ref().and_then(|d| d.get("current_version_id")).and_then(ordinatio_core::json::Json::as_str);
+        assert!(won.is_some(), "{lost:?}");
+        let [x, y] = [pic, meta].map(|w| l.e.find(&l.ctx(&me), w).unwrap().visibility);
+        assert_eq!(x, y);
+        l.e.unshare(&l.ctx(&me), pic, &[], false, true).unwrap();
+    }
 }

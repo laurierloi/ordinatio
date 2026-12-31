@@ -101,6 +101,17 @@ fn newest(version: Option<&str>, docs: &[Document]) -> CpResult<()> {
     }
 }
 
+/// Whether `now` names the same reader, with at least the same rights.
+fn same_or_more(s: &Share, now: &[Share]) -> bool {
+    now.iter().any(|n| n.with == s.with && n.id == s.id && (n.can_write || !s.can_write))
+}
+
+/// Whether `now` gives all that `s` does. What everyone may read, each person and group may read.
+fn allowed(s: &Share, now: &[Share]) -> bool {
+    let all_read = !s.can_write && s.with != ShareWith::Link && now.iter().any(|n| n.with == ShareWith::Everyone);
+    all_read || same_or_more(s, now)
+}
+
 fn not_yours(d: &Document, e: &Denial) -> ErrorPayload {
     let fix = if *e == Denial::HumanRequired { "Agents cannot share. Ask the owner to do it" } else { "Ask the owner to share it" };
     ErrorPayload::new("NotYours", format!("`{}` was not changed.", shown(d)), format!("It belongs to `{}`, who decides who sees it.", d.owner_id), fix)
@@ -249,8 +260,7 @@ impl<B: Backend> Engine<B> {
 
     fn narrowed(&self, ctx: &CallerContext, about: &Document, left: &[Share]) -> CpResult<Vec<Share>> {
         let now = self.shares_now(ctx, about).map_err(store_error)?;
-        let had = |s: &Share| now.iter().any(|n| n.with == s.with && n.id == s.id && (n.can_write || !s.can_write));
-        Ok(left.iter().filter(|s| had(s)).cloned().collect())
+        Ok(left.iter().filter(|s| same_or_more(s, &now)).cloned().collect())
     }
 
     /// The documents that a share of `what` covers, and the name of its origin.
@@ -592,21 +602,25 @@ impl<B: Backend> Engine<B> {
             if may_share(ctx, &d.owner_id).is_err() || !ctx.domains.contains(&d.domain) {
                 continue;
             }
-            // A description that an earlier version left open counts for its file.
-            let d = if d.visibility == Visibility::Private {
-                match self.description_of(ctx, &d).map_err(store_error)? {
-                    Some(s) if s.visibility != Visibility::Private => s,
-                    _ => continue,
+            let private = d.visibility == Visibility::Private;
+            let open = if private { vec![] } else { self.shares_now(ctx, &d).map_err(store_error)? };
+            // An earlier version could leave a description more open than its file.
+            if let Some(s) = self.description_of(ctx, &d).map_err(store_error)?.filter(|s| s.visibility != Visibility::Private) {
+                let of_text = self.shares_now(ctx, &s).map_err(store_error)?;
+                if private || of_text.iter().any(|x| !allowed(x, &open)) {
+                    out.push(self.listed(ctx, &s, &of_text)?);
                 }
-            } else {
-                d
-            };
-            let shares = self.store.share_state(ctx, &d.uri).map_err(store_error)?;
-            let effective = self.shares_now(ctx, &d).map_err(store_error)?;
-            out.push(SharedDocument { item: item(&d, d.visibility, &effective), shares });
+            }
+            if !private {
+                out.push(self.listed(ctx, &d, &open)?);
+            }
         }
         out.sort_by(|a, b| a.item.path.cmp(&b.item.path));
         Ok(out)
+    }
+
+    fn listed(&self, ctx: &CallerContext, d: &Document, now: &[Share]) -> CpResult<SharedDocument> {
+        Ok(SharedDocument { item: item(d, d.visibility, now), shares: self.store.share_state(ctx, &d.uri).map_err(store_error)? })
     }
 }
 
