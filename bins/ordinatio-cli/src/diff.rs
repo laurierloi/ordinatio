@@ -2,6 +2,11 @@
 
 /// Lines of `b` relative to `a`, with three lines of context. Empty when equal.
 pub fn unified(a: &str, b: &str, name_a: &str, name_b: &str) -> String {
+    unified_or(a, b, name_a, name_b, "Only line endings differ.")
+}
+
+/// `same_lines` is what to say if the texts differ, and none of their lines does.
+pub fn unified_or(a: &str, b: &str, name_a: &str, name_b: &str, same_lines: &str) -> String {
     if a == b {
         return String::new();
     }
@@ -63,7 +68,7 @@ pub fn unified(a: &str, b: &str, name_a: &str, name_b: &str) -> String {
         lb += usize::from(*c != '-');
     }
     if ops.iter().all(|o| o.0 == ' ') {
-        out.push_str("Only line endings differ.\n");
+        out.push_str(&format!("{same_lines}\n"));
     }
     out
 }

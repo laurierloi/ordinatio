@@ -802,7 +802,13 @@ fn diff_cmd(raw: &[String], g: &Global) -> Out {
 }
 
 fn diff_output(old: &[u8], new: &[u8], from: String, to: String) -> Out {
-    let t = diff::unified(&String::from_utf8_lossy(old), &String::from_utf8_lossy(new), &from, &to);
+    let lines = |b: &[u8]| {
+        let mut v: Vec<_> = b.split(|c| *c == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec()).collect();
+        v.pop_if(|l| l.is_empty());
+        v
+    };
+    let ends = if lines(old) == lines(new) { "Only line endings differ." } else { "Only line endings and bytes that are not text differ." };
+    let t = diff::unified_or(&String::from_utf8_lossy(old), &String::from_utf8_lossy(new), &from, &to, ends);
     // What is no text looks the same for different bytes.
     let same = old == new;
     let t = if t.is_empty() && !same { format!("{from} and {to} differ only in bytes that are not text.\n") } else { t };

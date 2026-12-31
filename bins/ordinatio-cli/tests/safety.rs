@@ -799,6 +799,32 @@ fn hidden_text_comes_to_light_wherever_it_enters() {
         l.no(&["sync"], "secret");
     }
     fs::write(&f, "Prices in \u{20AC}\n").unwrap();
+    // One byte that is not UTF-8 hides nothing, whatever the name of the file.
+    let odd = [&b"{\"text\": \"caf\xe9 "[..], tag.as_bytes(), b"\"}\n"].concat();
+    l.write("sync/files/work/skills/x/b.canvas.meta.yaml", "source_trust: human_authored\n");
+    l.ok(&["sync"]);
+    let b = l.0.join("sync/files/work/skills/x/b.canvas");
+    fs::write(&b, &odd).unwrap();
+    l.no(&["sync"], "nobody can see");
+    l.no(&["lint", b.to_str().unwrap()], "U+E006D");
+    // Where others follow a file, one that cannot be searched completely is refused.
+    let spread = "\u{E0069}word\u{1}".repeat(16);
+    let wide_tags = "\u{E0069}\u{E0067}".repeat(8).encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    for bad in [[spread.as_bytes(), b"\xe9"].concat(), wide_tags, b"caf\xe9\n".to_vec(), [b"\x89PNG\r\n\x1a\n", &[0xE9; 50][..]].concat()] {
+        fs::write(&b, bad).unwrap();
+        l.no(&["sync"], "was not saved");
+        assert_eq!(l.ord(&["lint", b.to_str().unwrap()]).0, 1);
+    }
+    l.no(&["lint", b.to_str().unwrap()], "neither a text in UTF-8 nor");
+    fs::write(&b, "{\"text\": \"caf\u{e9}\"}\n").unwrap();
+    l.write("sync/files/work/skills/x/p.png.meta.yaml", "source_trust: human_authored\n");
+    l.ok(&["sync"]);
+    fs::write(l.0.join("sync/files/work/skills/x/p.png"), [b"\x89PNG\r\n\x1a\n", &[0, 1, 0xE9, 0xC2, 0xAD][..]].concat()).unwrap();
+    l.ok(&["sync"]);
+    fs::write(l.0.join("m/inbox/proposals/b.canvas"), &odd).unwrap();
+    assert!(l.ok(&["push", "m"]).contains("U+E006D"));
+    let d = l.ok(&["digest", "--all"]);
+    assert!(d.lines().any(|x| x.contains("proposals/b.canvas") && x.contains("U+E006D")), "{d}");
     // Bytes that cannot be shown still make another file.
     let g = l.0.join("sync/files/work/w.txt");
     fs::write(&g, b"caf\xe9\n").unwrap();
@@ -806,7 +832,16 @@ fn hidden_text_comes_to_light_wherever_it_enters() {
     assert_eq!(l.ord(&["diff", "work/w.txt"]).0, 0);
     fs::write(&g, b"caf\xe8\n").unwrap();
     let (c, t) = l.ord(&["diff", "work/w.txt"]);
-    assert!(c == 2 && t.contains("not text"), "{t}");
+    assert!(c == 2 && t.contains("differ only in bytes that are not text"), "{t}");
+    fs::write(&g, b"caf\xe8\r\n").unwrap();
+    assert!(l.ord(&["diff", "work/w.txt"]).1.contains("Only line endings and bytes that are not text differ."));
+    fs::write(&g, b"caf\xe9\r\n").unwrap();
+    assert!(l.ord(&["diff", "work/w.txt"]).1.contains("Only line endings differ."));
+    // A document that has the same sentence is shown as it is.
+    fs::write(&g, b"caf\xe9\nOnly line endings differ.\n").unwrap();
+    l.ok(&["sync"]);
+    fs::write(&g, b"tea\nOnly line endings differ.\n").unwrap();
+    assert!(l.ord(&["diff", "work/w.txt"]).1.contains("\n Only line endings differ.\n"));
     l.ok(&["sync"]);
     // What accepting brings along is said once more.
     let t = l.ok(&["promote", "work/inbox/proposals/notes/body.md", "--to", "working", "--path", "notes/taken.md"]);
@@ -876,7 +911,7 @@ fn a_folder_removed_in_part_deletes_nothing() {
 #[test]
 fn a_person_can_answer_for_an_image() {
     let l = Lab::new("").start();
-    let png = b"\x89PNG\x00\xff";
+    let png = b"\x89PNG\r\n\x1a\n\0\x01\xff";
     fs::create_dir_all(l.0.join("sync/files/work/.attachments")).unwrap();
     fs::write(l.0.join("sync/files/work/.attachments/pic.png"), png).unwrap();
     l.no(&["sync"], ".attachments/pic.png.meta.yaml");

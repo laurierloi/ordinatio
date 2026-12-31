@@ -4,7 +4,7 @@ use crate::*;
 use ordinatio_parser::{ParseWarning, conditional, peek, peek_uri, set_fields};
 use ordinatio_policy::{
     Action, Finding as SecretFinding, Hidden, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, find_encoding, find_hidden,
-    find_hidden_early, find_hidden_in_name, lint, scan_secret_bytes,
+    find_hidden_early, find_hidden_in_name, find_hidden_in_other, is_known_binary, lint, scan_secret_bytes,
 };
 
 #[derive(Default)]
@@ -601,7 +601,8 @@ impl<B: Backend> Engine<B> {
 
     /// Everything in a document that a reader of the page would not see. This is the one place
     /// that decides where to look: in its name, in its text, and in what its settings say.
-    fn hidden_in(&self, path: &str, shown: &str, bytes: &[u8], doubtful: bool, find: fn(&str) -> Vec<Hidden>) -> Vec<Hidden> {
+    fn hidden_in(&self, path: &str, shown: &str, bytes: &[u8], doubtful: bool, early: bool) -> Vec<Hidden> {
+        let find = if early { find_hidden_early } else { find_hidden };
         let mut found: Vec<Hidden> = find_hidden_in_name(shown).into_iter().collect();
         if self.described(path).is_some() {
             let whole = asset::wrap(bytes);
@@ -614,6 +615,8 @@ impl<B: Backend> Engine<B> {
             found.extend(find_encoding(bytes));
             // No page is made of it, so everything else in it is seen.
             found.extend(find(&String::from_utf8_lossy(bytes)).into_iter().filter(|h| matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched)));
+        } else {
+            found.extend(find_hidden_in_other(path, bytes, early));
         }
         // Comments are common in people's own notes and in templates.
         found.retain(|h| doubtful || !matches!(h.kind, HiddenKind::Comment | HiddenKind::OutsideImage));
@@ -634,7 +637,7 @@ impl<B: Backend> Engine<B> {
             }
             s.join(", ")
         };
-        let mut found = self.hidden_in(path, vp.display_path.as_deref().unwrap_or(path), bytes, doubtful, find_hidden);
+        let mut found = self.hidden_in(path, vp.display_path.as_deref().unwrap_or(path), bytes, doubtful, false);
         if followed && found.iter().any(|h| h.kind == HiddenKind::Encoding) {
             return Err(unprocessable(
                 "NotUtf8",
@@ -656,6 +659,16 @@ impl<B: Backend> Engine<B> {
                 },
             ));
         }
+        // Nobody can say what a program finds in anything else.
+        let searched = self.is_markdown(path) || self.is_text_type(path) || std::str::from_utf8(bytes).is_ok();
+        if followed && !searched && self.described(path).is_none() && !is_known_binary(path, bytes) {
+            return Err(unprocessable(
+                "UnknownContent",
+                format!("`{path}` was not saved, because it is neither a text in UTF-8 nor a file of a known kind."),
+                "Others follow what is in this folder, so all of it has to be searched for text that nobody can see.",
+                "If it is a text, save it as UTF-8. Otherwise store it in another folder",
+            ));
+        }
         let encoding = found.iter().any(|h| h.kind == HiddenKind::Encoding);
         Ok((!found.is_empty()).then(|| {
             ErrorPayload::new(
@@ -675,7 +688,7 @@ impl<B: Backend> Engine<B> {
     /// the text as it is rendered for them.
     pub(crate) fn hidden_note(&self, ctx: &CallerContext, d: &Document) -> CpResult<Option<String>> {
         let b = self.text_for(ctx, d, &d.blob_sha256)?.0;
-        let v = self.hidden_in(&d.path, d.display_path.as_deref().unwrap_or(&d.path), &b, true, find_hidden_early);
+        let v = self.hidden_in(&d.path, d.display_path.as_deref().unwrap_or(&d.path), &b, true, true);
         let first = v.iter().min_by_key(|h| h.kind);
         Ok(first.map(|h| format!("has {h}{}", if v.len() > 1 { ", and more" } else { "" })))
     }
