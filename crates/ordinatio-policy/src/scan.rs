@@ -92,9 +92,16 @@ const PREFIXES: &[Prefix] = &[
 const SECRET_NAMES: &[&str] =
     &["SECRET", "TOKEN", "PASSWORD", "PASSWD", "PASSPHRASE", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY", "ENCRYPTION_KEY", "CREDENTIALS", "DATABASE_URL"];
 
-/// Returns every finding, in text order. Overlapping findings are reported once, as one that covers all. An agent may have
-/// written the text, so the time must not grow faster than its length, also in one long line.
+/// Returns every finding, in text order. Overlapping findings are reported once, as one that covers
+/// all. An agent may have written the text, so the time must not grow faster than its length, also
+/// in one long line.
 pub fn scan_secrets(text: &str) -> Vec<Finding> {
+    scan(text, false)
+}
+
+/// With `known`, only formats that chance does not produce count. They are chosen before overlaps
+/// become one finding, so that nothing next to a key can hide it.
+fn scan(text: &str, known: bool) -> Vec<Finding> {
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let mut hits: Vec<(usize, usize, &'static str)> = Vec::new();
@@ -104,6 +111,9 @@ pub fn scan_secrets(text: &str) -> Vec<Finding> {
         assignment(line, &mut hits);
         url_password(line, &mut hits);
         numbers(line, &mut hits);
+        if known {
+            hits.retain(|(_, _, kind)| matches!(*kind, "private key" | "signed token (JWT)") || PREFIXES.iter().any(|p| p.kind == *kind));
+        }
         hits.sort();
         let (mut end, mut column) = (0, 1);
         for (a, b, kind) in hits {
@@ -136,14 +146,7 @@ pub fn scan_secret_bytes(b: &[u8], text: bool) -> Vec<Finding> {
         return scan_secrets(&lossy);
     }
     let text = text || utf_8;
-    let known = |mut found: Vec<Finding>| {
-        found.retain(|f| f.kind == "private key" || f.kind == "signed token (JWT)" || PREFIXES.iter().any(|p| p.kind == f.kind));
-        found
-    };
-    let mut found = scan_secrets(&lossy);
-    if !text && b.iter().any(|c| *c < 9) {
-        found = known(found);
-    }
+    let mut found = scan(&lossy, !text && b.iter().any(|c| *c < 9));
     let wide = |f: fn([u8; 2]) -> u16| {
         let units = b.as_chunks::<2>().0.iter().map(|p| f(*p));
         scan_secrets(&char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<String>())
@@ -159,7 +162,7 @@ pub fn scan_secret_bytes(b: &[u8], text: bool) -> Vec<Finding> {
         }
     } else if found.is_empty() && b.contains(&0) {
         // The known formats have only letters that UTF-16 writes with a NUL.
-        found = known(scan_secrets(&lossy.replace('\0', "")));
+        found = scan(&lossy.replace('\0', ""), true);
     }
     found
 }

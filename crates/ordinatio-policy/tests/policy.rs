@@ -574,6 +574,13 @@ fn every_reading_of_a_file_is_searched_for_secrets() {
     for b in [le(&token), be(&token)] {
         assert!(!scan_secret_bytes(&b, false).is_empty());
     }
+    // Also next to something that only looks like a secret.
+    let token = "xoxb-1234567890-abcdefghijk";
+    for text in [format!("https://u:password=abcdefg1@{token}"), format!("SLACK_TOKEN=\"Bearer {token}\"")] {
+        for b in [[b"\x01\xe9", text.as_bytes()].concat(), [b"\0\x01\xe9", text.as_bytes()].concat()] {
+            assert!(!scan_secret_bytes(&b, false).is_empty(), "{text}");
+        }
+    }
     // Elsewhere, chance can look like a secret that only its name gives away.
     assert!(scan_secret_bytes(b"\x89PNG\0\x01 PASSWORD=hunter2hunter2abc\n\xff", false).is_empty());
 }
