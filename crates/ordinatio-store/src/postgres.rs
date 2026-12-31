@@ -1033,7 +1033,10 @@ impl PostgresStore {
     /// Writes several documents, or none of them if one is stale. Returns the last event.
     pub fn commit_together(&self, ctx: &CallerContext, all: &[AtomicCommit<'_>]) -> Res<i64> {
         let Some(first) = all.first() else { return Ok(0) };
-        self.with(ctx, first.version.created_at, |c| all.iter().try_fold(0, |_, a| commit_one(c, a)))
+        // Always in the same order, so that two callers never wait for each other.
+        let mut sorted: Vec<_> = all.iter().collect();
+        sorted.sort_by_key(|a| a.alias.map_or(&a.doc.uri, |x| &x.alias_uri).to_string());
+        self.with(ctx, first.version.created_at, |c| sorted.iter().try_fold(0, |_, a| commit_one(c, a)))
     }
 
     /// Erases a document with all its versions. Only the fact that it existed remains.

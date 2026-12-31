@@ -43,7 +43,7 @@ PostgreSQL, and on Windows all except those of the server. On macOS they run onl
 | INV-03 | Review: the protocol has only domain-relative paths |
 | INV-04 | `mounted_slices`, `the_index_may_not_live_in_the_synced_folder` |
 | INV-05, INV-06 | `identity_tables_are_guarded`, `folders_that_others_obey`, `row_security_refuses_forbidden_writes` |
-| INV-07 | `row_security_matches_the_policy_crate`, `slices_privacy_and_conditions`, `a_derived_copy_publishes`, `deleted_documents_stay_hidden`, `nothing_leaks_at_the_edges`, `a_file_and_its_description_open_and_close_together` |
+| INV-07 | `row_security_matches_the_policy_crate`, `slices_privacy_and_conditions`, `a_derived_copy_publishes`, `deleted_documents_stay_hidden`, `nothing_leaks_at_the_edges`, `a_file_and_its_description_open_and_close_together`, `a_share_and_a_save_never_block_each_other` |
 | INV-08 | `agents_stay_below_their_ceiling`, `requests_cannot_smuggle_anything`, `delegation_only_narrows`, `a_slice_is_a_wall`, `programs_of_an_agent_stay_the_agent`, and a database trigger |
 | INV-09 | `random_documents_match_an_independent_model`, `cutting_or_damaging_a_document_never_reveals_guarded_text` |
 | INV-10 | `crashes_at_every_step_recover` |
