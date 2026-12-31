@@ -287,7 +287,7 @@ pub fn find_hidden_in_other(path: &str, b: &[u8], early: bool) -> Vec<Hidden> {
 /// Pictures, sound, fonts and the like. The name and the beginning have to agree, since a program
 /// chooses by one or the other.
 pub fn is_known_binary(path: &str, b: &[u8]) -> bool {
-    const KNOWN: [(&[&str], usize, &[u8]); 21] = [
+    const KNOWN: [(&[&str], usize, &[u8]); 26] = [
         (&["pdf"], 0, b"%PDF-"),
         (&["png"], 0, b"\x89PNG\r\n\x1a\n"),
         (&["jpg", "jpeg"], 0, b"\xff\xd8\xff"),
@@ -299,7 +299,13 @@ pub fn is_known_binary(path: &str, b: &[u8]) -> bool {
         (&["ico"], 0, b"\0\0\x01\0"),
         (&["m4a", "mp4", "mov", "heic", "avif"], 4, b"ftyp"),
         (&["mp3"], 0, b"ID3"),
+        // Without a tag, sound of version 1, 2 or 2.5 comes first.
         (&["mp3"], 0, b"\xff\xfb"),
+        (&["mp3"], 0, b"\xff\xfa"),
+        (&["mp3"], 0, b"\xff\xf3"),
+        (&["mp3"], 0, b"\xff\xf2"),
+        (&["mp3"], 0, b"\xff\xe3"),
+        (&["mp3"], 0, b"\xff\xe2"),
         (&["ogg", "opus"], 0, b"OggS"),
         (&["flac"], 0, b"fLaC"),
         (&["woff"], 0, b"wOFF"),

@@ -92,7 +92,8 @@ const PREFIXES: &[Prefix] = &[
 const SECRET_NAMES: &[&str] =
     &["SECRET", "TOKEN", "PASSWORD", "PASSWD", "PASSPHRASE", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY", "ENCRYPTION_KEY", "CREDENTIALS", "DATABASE_URL"];
 
-/// Returns every finding, in text order. Overlapping findings are reported once.
+/// Returns every finding, in text order. Overlapping findings are reported once. An agent may have
+/// written the text, so the time must not grow faster than its length, also in one long line.
 pub fn scan_secrets(text: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
@@ -104,11 +105,14 @@ pub fn scan_secrets(text: &str) -> Vec<Finding> {
         url_password(line, &mut hits);
         numbers(line, &mut hits);
         hits.sort();
-        let mut end = 0;
+        let (mut end, mut column) = (0, 1);
         for (a, b, kind) in hits {
             if a >= end {
+                column += line[end..a].chars().count();
+                let length = line[a..b].chars().count();
+                out.push(Finding { kind, line: n + 1, column, length });
+                column += length;
                 end = b;
-                out.push(Finding { kind, line: n + 1, column: line[..a].chars().count() + 1, length: line[a..b].chars().count() });
             }
         }
     }
@@ -178,14 +182,19 @@ fn run(b: &[u8], from: usize, f: fn(u8) -> bool) -> usize {
 fn prefixed(line: &str, hits: &mut Hits) {
     let b = line.as_bytes();
     for p in PREFIXES {
+        // Where the last run ends, and the last finding. A run can have the prefix in it many times.
+        let (mut end, mut found) = (0, 0);
         for (a, _) in line.match_indices(p.prefix) {
-            if a > 0 && alnum(b[a - 1]) {
+            if a < found || a > 0 && alnum(b[a - 1]) {
                 continue;
             }
             let start = a + p.prefix.len();
-            let n = run(b, start, p.chars);
-            if n >= p.min && !is_placeholder(&line[start..start + n]) {
-                hits.push((a, start + n, p.kind));
+            if start >= end {
+                end = start + run(b, start, p.chars);
+            }
+            if end - start >= p.min && !is_placeholder(beginning(&line[start..end])) {
+                hits.push((a, end, p.kind));
+                found = end;
             }
         }
     }
@@ -215,6 +224,8 @@ fn jwt(line: &str, hits: &mut Hits) {
 /// `NAME=value` and `name: value`, where the name says it is a secret.
 fn assignment(line: &str, hits: &mut Hits) {
     let b = line.as_bytes();
+    // Where the last value without quotes ends. It can have many names in it.
+    let mut end = 0;
     for (i, &c) in b.iter().enumerate() {
         if c != b'=' && c != b':' {
             continue;
@@ -236,12 +247,16 @@ fn assignment(line: &str, hits: &mut Hits) {
             let n = b[v..].iter().position(|&x| x == q).unwrap_or(b.len() - v);
             &line[v..v + n]
         } else {
-            line[v..].split([' ', '\t', ',', ';', '`', ')']).next().unwrap_or("")
+            if v >= end {
+                end = line[v..].find([' ', '\t', ',', ';', '`', ')']).map_or(b.len(), |n| v + n);
+            }
+            &line[v..end]
         };
+        let (whole, value) = (value.len(), beginning(value));
         let mixed = value.bytes().any(|x| x.is_ascii_digit()) && value.bytes().any(|x| x.is_ascii_alphabetic());
         let strong = value.len() >= 8 && (!spaced || mixed);
         if strong && !is_placeholder(value) {
-            hits.push((v, v + value.len(), "secret value"));
+            hits.push((v, v + whole, "secret value"));
         }
     }
 }
@@ -262,6 +277,11 @@ fn url_password(line: &str, hits: &mut Hits) {
             hits.push((a + 3 + colon + 1, a + 3 + at, "password in a link"));
         }
     }
+}
+
+/// As much of a value as is needed to judge it.
+fn beginning(v: &str) -> &str {
+    &v[..v.floor_char_boundary(256)]
 }
 
 fn is_placeholder(v: &str) -> bool {
@@ -289,6 +309,7 @@ fn luhn(d: &[u8]) -> bool {
 /// Payment card numbers, and US or Canadian social numbers written with separators.
 fn numbers(line: &str, hits: &mut Hits) {
     let b = line.as_bytes();
+    let names_sin = line.contains("SIN");
     let mut i = 0;
     while i < b.len() {
         let inside = i > 0 && (alnum(b[i - 1]) || matches!(b[i - 1], b'.' | b'-' | b'_' | b'/'));
@@ -329,7 +350,7 @@ fn numbers(line: &str, hits: &mut Hits) {
             if area != 0 && area != 666 && area < 900 && group != 0 && serial != 0 {
                 hits.push((start, i, "US social security number"));
             }
-        } else if groups[..] == [3, 3, 3] && (sep == Some(b'-') || line.contains("SIN")) && digits[0] != 0 && digits[0] != 8 && luhn(&digits) {
+        } else if groups[..] == [3, 3, 3] && (sep == Some(b'-') || names_sin) && digits[0] != 0 && digits[0] != 8 && luhn(&digits) {
             hits.push((start, i, "Canadian social insurance number"));
         }
     }

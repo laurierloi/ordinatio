@@ -612,6 +612,9 @@ fn a_few_odd_bytes_hide_nothing() {
     let picture = [&b"\x89PNG\r\n\x1a\n"[..], &noise(1_000_000)].concat();
     assert!(is_known_binary("a.PNG", &picture) && !is_known_binary("a.canvas", &picture));
     assert!(find_hidden_in_other("a.png", &picture, true).is_empty());
+    for start in [&b"ID3\x04"[..], b"\xff\xfb\x90", b"\xff\xf3\x40", b"\xff\xe3\x18"] {
+        assert!(is_known_binary("a.mp3", start) && !is_known_binary("a.canvas", start));
+    }
     // Control characters do not make a text something else.
     assert!(invisible("a.canvas", &[&"\u{E0069}word\u{1}".repeat(50).into_bytes()[..], b"\xe9"].concat()));
     // An agent can write these too, so the time must not grow faster than their length.
@@ -622,5 +625,48 @@ fn a_few_odd_bytes_hide_nothing() {
             find_hidden_in_other(path, &b, false);
             assert!(start.elapsed().as_secs() < 3, "{unit:?} in {path} takes too long");
         }
+    }
+}
+
+#[test]
+fn the_search_for_secrets_stays_fast() {
+    // An agent can write each of these, also without a line end.
+    for unit in [
+        "xoxb-",
+        "xoxb-example-",
+        "glpat-",
+        "github_pat_",
+        "pypi-",
+        "SG.",
+        "sk-ant-sk-proj-",
+        "AIza-",
+        "eyJ.",
+        "eyJa.eyJb-",
+        "PASSWORD=",
+        "password=example=",
+        "password=\"",
+        "password='password=\"",
+        "PASSWORD=hunter2hunter2abc ",
+        "token: ",
+        "\" ",
+        "=",
+        "://a:b@",
+        "://a:bcd@x ",
+        "123 456 789 x ",
+        "123-45-6789 ",
+        "4111 1111 1111 1111 x ",
+        "1-",
+        "1",
+        "-----BEGIN ",
+        "é",
+    ] {
+        let text = unit.repeat(500_000 / unit.len());
+        let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).chain([0xFF]).collect();
+        let start = std::time::Instant::now();
+        scan_secrets(&text);
+        let one = start.elapsed().as_secs();
+        scan_secret_bytes(&wide, true);
+        scan_secret_bytes(&wide, false);
+        assert!(one < 3 && start.elapsed().as_secs() < 10, "{unit:?} takes too long");
     }
 }
