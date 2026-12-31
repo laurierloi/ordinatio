@@ -629,6 +629,30 @@ fn a_few_odd_bytes_hide_nothing() {
 }
 
 #[test]
+fn a_long_secret_is_judged_whole() {
+    let (letters, same) = ("abcdefghij".repeat(60), "a".repeat(600));
+    for text in [
+        format!("password: \"{letters}42Hx\""),
+        format!("password: {letters}42Hx"),
+        format!("password: \"{}abc\"", "4".repeat(600)),
+        format!("PASSWORD={same}hunter2hunter2abc"),
+        format!("xoxb-{}1234567890-abcdefghij", "-".repeat(600)),
+    ] {
+        let found = scan_secrets(&text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert!(found[0].length >= 600, "{text}");
+    }
+    // Two that overlap are reported as one that covers both.
+    let two = "sk-ant-123-45-6789sk-ant-SG.SG.abcdefghijklmnopqrstuvwxyz0123456789abcdefghij";
+    let found = scan_secrets(two);
+    assert_eq!((found.len(), found[0].length), (1, two.len()));
+    // Still not a secret: one repeated character, a placeholder, and a word without a digit.
+    for text in [format!("PASSWORD={same}"), format!("PASSWORD=example{letters}1"), format!("password: \"{letters}\" 42")] {
+        assert!(scan_secrets(&text).is_empty(), "{text}");
+    }
+}
+
+#[test]
 fn the_search_for_secrets_stays_fast() {
     // An agent can write each of these, also without a line end.
     for unit in [
@@ -646,6 +670,10 @@ fn the_search_for_secrets_stays_fast() {
         "password=example=",
         "password=\"",
         "password='password=\"",
+        "password:",
+        "password:1",
+        "PASSWORD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "xoxb-----------------------------------------------------------------------------",
         "PASSWORD=hunter2hunter2abc ",
         "token: ",
         "\" ",

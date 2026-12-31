@@ -92,7 +92,7 @@ const PREFIXES: &[Prefix] = &[
 const SECRET_NAMES: &[&str] =
     &["SECRET", "TOKEN", "PASSWORD", "PASSWD", "PASSPHRASE", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY", "ENCRYPTION_KEY", "CREDENTIALS", "DATABASE_URL"];
 
-/// Returns every finding, in text order. Overlapping findings are reported once. An agent may have
+/// Returns every finding, in text order. Overlapping findings are reported once, as one that covers all. An agent may have
 /// written the text, so the time must not grow faster than its length, also in one long line.
 pub fn scan_secrets(text: &str) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -112,6 +112,13 @@ pub fn scan_secrets(text: &str) -> Vec<Finding> {
                 let length = line[a..b].chars().count();
                 out.push(Finding { kind, line: n + 1, column, length });
                 column += length;
+                end = b;
+            } else if b > end
+                && let Some(last) = out.last_mut()
+            {
+                let more = line[end..b].chars().count();
+                last.length += more;
+                column += more;
                 end = b;
             }
         }
@@ -192,7 +199,7 @@ fn prefixed(line: &str, hits: &mut Hits) {
             if start >= end {
                 end = start + run(b, start, p.chars);
             }
-            if end - start >= p.min && !is_placeholder(beginning(&line[start..end])) {
+            if end - start >= p.min && !is_placeholder(&line[start..end]) {
                 hits.push((a, end, p.kind));
                 found = end;
             }
@@ -226,6 +233,14 @@ fn assignment(line: &str, hits: &mut Hits) {
     let b = line.as_bytes();
     // Where the last value without quotes ends. It can have many names in it.
     let mut end = 0;
+    // The next digit and the next letter, which many values can share too.
+    let (mut digit, mut letter) = (0, 0);
+    let next = |at: &mut usize, from: usize, f: fn(&u8) -> bool| {
+        if *at < from {
+            *at = b[from..].iter().position(f).map_or(b.len(), |n| from + n);
+        }
+        *at
+    };
     for (i, &c) in b.iter().enumerate() {
         if c != b'=' && c != b':' {
             continue;
@@ -252,11 +267,11 @@ fn assignment(line: &str, hits: &mut Hits) {
             }
             &line[v..end]
         };
-        let (whole, value) = (value.len(), beginning(value));
-        let mixed = value.bytes().any(|x| x.is_ascii_digit()) && value.bytes().any(|x| x.is_ascii_alphabetic());
+        let stop = v + value.len();
+        let mixed = next(&mut digit, v, u8::is_ascii_digit) < stop && next(&mut letter, v, u8::is_ascii_alphabetic) < stop;
         let strong = value.len() >= 8 && (!spaced || mixed);
         if strong && !is_placeholder(value) {
-            hits.push((v, v + whole, "secret value"));
+            hits.push((v, stop, "secret value"));
         }
     }
 }
@@ -279,16 +294,13 @@ fn url_password(line: &str, hits: &mut Hits) {
     }
 }
 
-/// As much of a value as is needed to judge it.
-fn beginning(v: &str) -> &str {
-    &v[..v.floor_char_boundary(256)]
-}
-
+/// Many long values can share one end, so only the beginning is searched for the words. A value of
+/// one repeated character is read to its end, which is before the next name or prefix.
 fn is_placeholder(v: &str) -> bool {
-    let l = v.to_ascii_lowercase();
-    let first = l.chars().next();
+    let first = v.chars().next().map(|c| c.to_ascii_lowercase());
+    let l = v[..v.floor_char_boundary(256)].to_ascii_lowercase();
     v.starts_with(['$', '<', '{', '%', '*', '['])
-        || l.chars().all(|c| Some(c) == first)
+        || v.chars().all(|c| Some(c.to_ascii_lowercase()) == first)
         || ["example", "changeme", "change-me", "change_me", "placeholder", "redacted", "xxxx", "your-", "your_", "..."].iter().any(|p| l.contains(p))
         || matches!(l.as_str(), "password" | "secret" | "token" | "pass" | "pwd")
 }
