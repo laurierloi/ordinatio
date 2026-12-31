@@ -247,6 +247,51 @@ pub fn find_hidden_early(text: &str) -> Vec<Hidden> {
     search(&text[..end], end < text.len())
 }
 
+/// The same for a file that is no text by its name and has bytes that are not UTF-8. `early` is for
+/// a list of many. A few such bytes in a text do not make it something else. In a picture, chance
+/// produces single characters that nobody sees, but not several different ones in a row.
+pub fn find_hidden_in_other(path: &str, b: &[u8], early: bool) -> Vec<Hidden> {
+    let part = if early { &b[..b.len().min(SEARCHED)] } else { b };
+    let text = String::from_utf8_lossy(part);
+    let (mut all, mut odd) = (0, 0);
+    for c in text.chars() {
+        all += 1;
+        odd += usize::from(c == char::REPLACEMENT_CHARACTER || c.is_control() && !matches!(c, '\t' | '\n' | '\r'));
+    }
+    if odd * 10 < all && !is_known_binary(path, b) {
+        let mut found = search(&text, part.len() < b.len());
+        found.retain(|h| matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched));
+        return found;
+    }
+    let mut row: Vec<(usize, char)> = Vec::new();
+    for (at, c) in invisible(&text).into_iter().filter(|x| !x.1.is_control()) {
+        if row.last().is_none_or(|l| l.0 + l.1.len_utf8() != at) {
+            row.clear();
+        }
+        row.push((at, c));
+        if row.len() >= 4 && row.iter().any(|x| x.1 != c) {
+            let line = 1 + text[..row[0].0].matches('\n').count();
+            return vec![Hidden { kind: HiddenKind::Invisible, line, what: name_of(HiddenKind::Invisible, row[0].1) }];
+        }
+    }
+    vec![]
+}
+
+/// Files that can be mostly readable and are no text all the same. The name and the beginning
+/// have to agree, since a program chooses by one or the other.
+fn is_known_binary(path: &str, b: &[u8]) -> bool {
+    const KNOWN: [(&[&str], &[u8]); 6] = [
+        (&["pdf"], b"%PDF-"),
+        (&["png"], b"\x89PNG\r\n\x1a\n"),
+        (&["jpg", "jpeg"], b"\xff\xd8\xff"),
+        (&["gif"], b"GIF8"),
+        (&["webp", "wav"], b"RIFF"),
+        (&["zip", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub"], b"PK\x03\x04"),
+    ];
+    let end = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    KNOWN.iter().any(|(ends, start)| ends.contains(&end.as_str()) && b.starts_with(start))
+}
+
 /// Whether a file says that it is UTF-16.
 pub fn find_encoding(b: &[u8]) -> Option<Hidden> {
     crate::scan::is_marked_utf_16(b).then(|| Hidden { kind: HiddenKind::Encoding, line: 1, what: name_of(HiddenKind::Encoding, ' ') })

@@ -1,5 +1,8 @@
 //! A line diff in the unified style.
 
+/// What a diff says if all lines are the same.
+pub const ONLY_ENDS: &str = "Only line endings differ.\n";
+
 /// Lines of `b` relative to `a`, with three lines of context. Empty when equal.
 pub fn unified(a: &str, b: &str, name_a: &str, name_b: &str) -> String {
     if a == b {
@@ -63,7 +66,7 @@ pub fn unified(a: &str, b: &str, name_a: &str, name_b: &str) -> String {
         lb += usize::from(*c != '-');
     }
     if ops.iter().all(|o| o.0 == ' ') {
-        out.push_str("Only line endings differ.\n");
+        out.push_str(ONLY_ENDS);
     }
     out
 }

@@ -190,12 +190,15 @@ untouched and reported. Headings are recognized in the `#` style only.
     as `"\u200B"`, and other files that are text. A file of one of the `allow_inline_text_types` is always taken for text,
     and always read as UTF-8, by every check and wherever `ord` shows it. A file that is marked as UTF-16 can be read as two different
     texts, so it is refused under `attest_globs` and gives a warning elsewhere. The search for secrets tries every reading.
+    In a file that is no text, it counts only known forms, such as tokens, because chance can look like the others.
   - *Where it shows:* whenever a document is saved, by `ord push`, `ord sync`, an import, a promotion or a restore, and in
     `ord lint`. The digest names it for proposals, updates from packs, and untrusted Markdown outside the inbox. It searches the first 256 KB of each, so that
     nobody has to wait for it, and marks a longer one.
   - *Comments and outside images* give a warning in Markdown and in settings, if the text is a proposal, not trusted, or under
     `attest_globs`. This knows the usual ways to write them, and a renderer may know others.
-  - *Not searched:* pictures and other files that are not UTF-8 text; characters that a body or a data file writes as a code, such
+  - *Other files* are searched too, if most of what they hold can be read as UTF-8. In the rest, such as pictures, only several different
+    invisible characters in a row count, because chance produces single ones.
+  - *Not searched:* characters that a body or a data file writes as a code, such
     as `&#8203;`, since the code itself can be seen; other ways to hide text on a page, such as HTML styles; and what is no
     document, such as the reason of a rejection or the model that a run reports. What `ord` installs directly from a pack that you trust is refused under `attest_globs` like
     any other text, but gives no warning elsewhere. A text that was stored before this check shows up in `ord lint` and the digest.

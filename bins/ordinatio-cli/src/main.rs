@@ -805,6 +805,13 @@ fn diff_output(old: &[u8], new: &[u8], from: String, to: String) -> Out {
     let t = diff::unified(&String::from_utf8_lossy(old), &String::from_utf8_lossy(new), &from, &to);
     // What is no text looks the same for different bytes.
     let same = old == new;
+    let lines = |b: &[u8]| b.split(|c| *c == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec()).collect::<Vec<_>>();
+    let ends = |v: Vec<Vec<u8>>| if v.last().is_some_and(Vec::is_empty) { v[..v.len() - 1].to_vec() } else { v };
+    let t = if t.ends_with(diff::ONLY_ENDS) && ends(lines(old)) != ends(lines(new)) {
+        t.replace(diff::ONLY_ENDS, "Only line endings and bytes that are not text differ.\n")
+    } else {
+        t
+    };
     let t = if t.is_empty() && !same { format!("{from} and {to} differ only in bytes that are not text.\n") } else { t };
     let j = obj(vec![("equal", Json::Bool(same)), ("from", Json::Str(from)), ("to", Json::Str(to)), ("diff", Json::Str(t.clone()))]);
     Ok(Output { text: if same { "No differences.\n".into() } else { t }, json: j, code: if same { 0 } else { 2 } })

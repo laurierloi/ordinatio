@@ -125,9 +125,13 @@ pub fn scan_secret_bytes(b: &[u8], text: bool) -> Vec<Finding> {
         return scan_secrets(&lossy);
     }
     let text = text || utf_8;
+    let known = |mut found: Vec<Finding>| {
+        found.retain(|f| f.kind == "private key" || f.kind == "signed token (JWT)" || PREFIXES.iter().any(|p| p.kind == f.kind));
+        found
+    };
     let mut found = scan_secrets(&lossy);
     if !text && b.iter().any(|c| *c < 9) {
-        found.retain(|f| f.kind == "private key" || f.kind == "signed token (JWT)" || PREFIXES.iter().any(|p| p.kind == f.kind));
+        found = known(found);
     }
     let wide = |f: fn([u8; 2]) -> u16| {
         let units = b.as_chunks::<2>().0.iter().map(|p| f(*p));
@@ -142,6 +146,9 @@ pub fn scan_secret_bytes(b: &[u8], text: bool) -> Vec<Finding> {
         if found.is_empty() {
             found = scan_secrets(&lossy.replace('\0', ""));
         }
+    } else if found.is_empty() && b.contains(&0) {
+        // The known formats have only letters that UTF-16 writes with a NUL.
+        found = known(scan_secrets(&lossy.replace('\0', "")));
     }
     found
 }

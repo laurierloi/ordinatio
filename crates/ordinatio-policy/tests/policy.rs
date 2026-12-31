@@ -569,6 +569,44 @@ fn every_reading_of_a_file_is_searched_for_secrets() {
     }
     assert!(scan_secret_bytes(&le("Prices in \u{20AC}\r\n"), true).is_empty());
     assert!(!scan_secret_bytes(b"\0PASSWORD=hunter2hunter2abc\n", false).is_empty());
+    // A known form is found in any file.
+    let token = format!("caf\u{e9} token ghp_{}\n", "a1B2".repeat(9));
+    for b in [le(&token), be(&token)] {
+        assert!(!scan_secret_bytes(&b, false).is_empty());
+    }
     // Elsewhere, chance can look like a secret that only its name gives away.
     assert!(scan_secret_bytes(b"\x89PNG\0\x01 PASSWORD=hunter2hunter2abc\n\xff", false).is_empty());
+}
+
+#[test]
+fn a_few_odd_bytes_hide_nothing() {
+    let tags = "\u{E0069}\u{E0067}\u{E006E}\u{E006F}";
+    let invisible = |path: &str, b: &[u8]| find_hidden_in_other(path, b, false).iter().any(|h| h.kind == HiddenKind::Invisible);
+    let noise = |n: u32| {
+        let mut x = 1u32;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 24) as u8
+            })
+            .collect::<Vec<_>>()
+    };
+    let text = b"{\"text\": \"words to read\"}\n".repeat(4);
+    for hidden in [tags, "\u{200B}", "a\u{AD}bc\u{AD}d"] {
+        assert!(invisible("a.canvas", &[&text[..], b"\xe9", hidden.as_bytes()].concat()), "{hidden:?}");
+        // A name or a beginning alone does not make it a picture.
+        assert!(invisible("a.canvas", &[b"%PDF-", &text[..], b"\xe9", hidden.as_bytes()].concat()));
+        assert!(invisible("a.pdf", &[&text[..], b"\xe9", hidden.as_bytes()].concat()));
+    }
+    // A message among other bytes, or behind the beginning of a picture.
+    assert!(invisible("a.bin", &[&noise(5000), tags.as_bytes(), &noise(5000)].concat()));
+    assert!(invisible("a.png", &[b"\x89PNG\r\n\x1a\n", &text[..], tags.as_bytes()].concat()));
+    // Pictures and the like, in which chance has some of everything.
+    assert!(!invisible("a.bin", &noise(3_000_000)));
+    assert!(!invisible("a.pdf", &[b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n", &text[..], &[0, 1, 0xC2, 0xAD], &text[..]].concat()));
+    assert!(!invisible("a.canvas", &[&text[..], b"caf\xe9"].concat()));
+    // A list reads only the beginning. It says so for a text, and not for each picture.
+    let long = [&b"\xe9"[..], &b"word ".repeat(100_000)].concat();
+    assert_eq!(find_hidden_in_other("a.canvas", &long, true)[0].kind, HiddenKind::Unsearched);
+    assert!(find_hidden_in_other("a.bin", &noise(1_000_000), true).is_empty());
 }
