@@ -2,6 +2,7 @@
 
 use ordinatio_core::ErrorPayload;
 use ordinatio_core::json::Json;
+use std::borrow::Cow;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
@@ -115,7 +116,21 @@ pub fn scan_secrets(text: &str) -> Vec<Finding> {
     out
 }
 
-/// The same for a file that may not be UTF-8. Text in another encoding is checked like any
+/// The text of a file, for reading and searching it. Some programs, such as spreadsheets, write
+/// UTF-16, and mark it in the first two bytes, which stay as U+FEFF. Whatever is no text in either
+/// encoding gets a sign for each part that cannot be read.
+pub fn file_text(b: &[u8]) -> Cow<'_, str> {
+    let read: fn([u8; 2]) -> u16 = match b {
+        [0xFF, 0xFE, ..] => u16::from_le_bytes,
+        [0xFE, 0xFF, ..] => u16::from_be_bytes,
+        _ => return String::from_utf8_lossy(b),
+    };
+    let (units, rest) = b.as_chunks::<2>();
+    let text = char::decode_utf16(units.iter().map(|u| read(*u))).collect::<Result<String, _>>();
+    text.ok().filter(|_| rest.is_empty()).map_or_else(|| String::from_utf8_lossy(b), Cow::Owned)
+}
+
+/// `scan_secrets` for a file that may not be UTF-8. Text in another encoding is checked like any
 /// text. In other files, only formats that chance does not produce count.
 pub fn scan_secret_bytes(b: &[u8]) -> Vec<Finding> {
     if let Ok(t) = std::str::from_utf8(b) {

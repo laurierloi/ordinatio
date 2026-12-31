@@ -3,8 +3,8 @@
 use crate::*;
 use ordinatio_parser::{ParseWarning, conditional, peek, peek_uri, set_fields};
 use ordinatio_policy::{
-    Action, Finding as SecretFinding, Hidden, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, find_hidden, find_hidden_early,
-    find_hidden_in_name, lint, scan_secret_bytes,
+    Action, Finding as SecretFinding, Hidden, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, file_text, find_hidden,
+    find_hidden_early, find_hidden_in_name, lint, scan_secret_bytes,
 };
 
 #[derive(Default)]
@@ -612,7 +612,7 @@ impl<B: Backend> Engine<B> {
             found.extend(find(&String::from_utf8_lossy(bytes)));
         } else if self.is_text_type(path) || std::str::from_utf8(bytes).is_ok() {
             // No page is made of it, so everything else in it is seen.
-            found.extend(find(&String::from_utf8_lossy(bytes)).into_iter().filter(|h| matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched)));
+            found.extend(find(&file_text(bytes)).into_iter().filter(|h| matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched)));
         }
         // Comments are common in people's own notes and in templates.
         found.retain(|h| doubtful || matches!(h.kind, HiddenKind::Invisible | HiddenKind::Unsearched));
@@ -640,7 +640,11 @@ impl<B: Backend> Engine<B> {
                 "InvisibleText",
                 format!("`{path}` was not saved, because it has text that nobody can see."),
                 format!("Others follow what is in this folder. Found: {}.", list(found)),
-                "Remove these characters. `ord lint <path>` lists them",
+                if bytes.contains(&0) {
+                    "If this is a text in UTF-16, save it as UTF-8. Otherwise remove these characters. `ord lint <path>` lists them"
+                } else {
+                    "Remove these characters. `ord lint <path>` lists them"
+                },
             ));
         }
         Ok((!found.is_empty()).then(|| {

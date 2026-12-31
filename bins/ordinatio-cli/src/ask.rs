@@ -5,9 +5,9 @@ use crate::args::{Args, usage};
 use crate::instance::{Fail, io_problem, problem};
 use crate::{Global, Out, Output, clean, cp, done, obj, run, validate};
 use ordinatio_config::Config;
-use ordinatio_core::PrincipalKind;
 use ordinatio_core::json::{Json, JsonCodec};
-use ordinatio_engine::{RequestView, command_line};
+use ordinatio_core::{PrincipalKind, Uri};
+use ordinatio_engine::{REQUESTABLE, RequestView, command_line};
 use ordinatio_policy::reveal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -99,14 +99,21 @@ fn read(at: &dyn Requests, what: &str) -> Result<RequestView, Fail> {
 const GUARDED: &str = "It may not go to a model in the cloud, so most of it is left out. To read it yourself:";
 
 /// `ord` cannot know whether a person or a model reads this, so a helper says so. What is left
-/// names the request and its document, and nothing that anyone wrote.
+/// names the request and its document, and nothing that anyone wrote. A request can be a file that
+/// an agent wrote by hand, so its words stay only if they are what `ord request` writes: a command
+/// that can be asked for, and an address or the name of an action in the settings.
 fn for_cloud(v: RequestView) -> RequestView {
     if !v.local_only {
         return v;
     }
+    let known = |(i, w): &(usize, String)| match i {
+        0 => REQUESTABLE.contains(&w.as_str()),
+        _ => v.problem.is_none() && (v.program.is_some() || Uri::parse(w).is_some()),
+    };
     RequestView {
-        command: v.command.into_iter().take(2).collect(),
+        command: v.command.iter().take(2).cloned().enumerate().take_while(known).map(|x| x.1).collect(),
         version_id: None,
+        path: String::new(),
         about: vec![],
         after: vec![],
         reason: String::new(),
@@ -122,6 +129,9 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
     let a = Args::parse(raw, &["version", "config", "note"], &["cloud"])?;
     a.at_most(1)?;
     let cloud = a.flag("cloud");
+    let asked = |v: &RequestView| {
+        if cloud && v.command.len() < 2 { "Its command is left out, since it cannot be approved as it is".into() } else { command_line(&v.command) }
+    };
     let Some(what) = a.positional.first() else {
         let mut all = at.all()?;
         if cloud {
@@ -129,7 +139,7 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
         }
         let line = |v: &RequestView| {
             let next = if v.problem.is_some() { "It cannot be approved. See why: " } else { "" };
-            format!("{}\n    by {}, risk {}: {}\n    {next}ord approve {}\n", command_line(&v.command), v.by, v.risk, v.risk_why, v.uri)
+            format!("{}\n    by {}, risk {}: {}\n    {next}ord approve {}\n", asked(v), v.by, v.risk, v.risk_why, v.uri)
         };
         let t = if all.is_empty() { "Nothing waits for your approval.\n".into() } else { all.iter().map(line).collect::<String>() };
         return done(reveal(&t), all.to_json());
@@ -137,8 +147,9 @@ pub fn approve(raw: &[String], at: &dyn Requests, g: &Global) -> Out {
     let Some(version) = a.get("version") else {
         let v = read(at, what)?;
         if v.local_only && cloud {
-            let t = format!("{}\n\nAsked by  {}\n\n{}\n  ord approve {}\n", command_line(&v.command[..2.min(v.command.len())]), v.by, GUARDED, v.uri);
-            return done(reveal(&t), for_cloud(v).to_json());
+            let v = for_cloud(v);
+            let t = format!("{}\n\nAsked by  {}\n\n{}\n  ord approve {}\n", asked(&v), v.by, GUARDED, v.uri);
+            return done(reveal(&t), v.to_json());
         }
         let mut t = describe(&v);
         match &v.problem {
@@ -273,7 +284,6 @@ pub fn action(raw: &[String], cfg: Option<&Config>, who: &str, json: bool) -> Ou
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinatio_core::Uri;
 
     fn view(command: &[&str]) -> RequestView {
         let mut v = RequestView {
