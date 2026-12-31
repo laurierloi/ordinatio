@@ -608,5 +608,19 @@ fn a_few_odd_bytes_hide_nothing() {
     // A list reads only the beginning. It says so for a text, and not for each picture.
     let long = [&b"\xe9"[..], &b"word ".repeat(100_000)].concat();
     assert_eq!(find_hidden_in_other("a.canvas", &long, true)[0].kind, HiddenKind::Unsearched);
-    assert!(find_hidden_in_other("a.bin", &noise(1_000_000), true).is_empty());
+    assert_eq!(find_hidden_in_other("a.bin", &noise(1_000_000), true)[0].kind, HiddenKind::Unsearched);
+    let picture = [&b"\x89PNG\r\n\x1a\n"[..], &noise(1_000_000)].concat();
+    assert!(is_known_binary("a.PNG", &picture) && !is_known_binary("a.canvas", &picture));
+    assert!(find_hidden_in_other("a.png", &picture, true).is_empty());
+    // Control characters do not make a text something else.
+    assert!(invisible("a.canvas", &[&"\u{E0069}word\u{1}".repeat(50).into_bytes()[..], b"\xe9"].concat()));
+    // An agent can write these too, so the time must not grow faster than their length.
+    for unit in ["\u{AD}", "\u{200B}", "\u{AD}\u{34F}", "\u{AD}a", "\0", "\n", "\u{E0061}\n", "<img ", "["] {
+        for (path, start) in [("a.pdf", &b"%PDF-1.4\n\xff"[..]), ("a.canvas", b"\xff")] {
+            let b = [start, &unit.repeat(3_000_000 / unit.len()).into_bytes()].concat();
+            let start = std::time::Instant::now();
+            find_hidden_in_other(path, &b, false);
+            assert!(start.elapsed().as_secs() < 3, "{unit:?} in {path} takes too long");
+        }
+    }
 }

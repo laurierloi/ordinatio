@@ -196,8 +196,10 @@ untouched and reported. Headings are recognized in the `#` style only.
     nobody has to wait for it, and marks a longer one.
   - *Comments and outside images* give a warning in Markdown and in settings, if the text is a proposal, not trusted, or under
     `attest_globs`. This knows the usual ways to write them, and a renderer may know others.
-  - *Other files* are searched too, if most of what they hold can be read as UTF-8. In the rest, such as pictures, only several different
-    invisible characters in a row count, because chance produces single ones.
+  - *Other files* with bytes that are not UTF-8 are searched as far as possible. Under `attest_globs` they are refused, except for pictures,
+    PDF, sound, fonts and archives whose name and beginning agree. Elsewhere, and in those, some hidden text can be missed: if a tenth of the
+    characters or more are unreadable, only several different invisible ones in a row count, because chance produces single ones. The
+    digest does not say that it searched only the beginning of a picture or another of the known kinds.
   - *Not searched:* characters that a body or a data file writes as a code, such
     as `&#8203;`, since the code itself can be seen; other ways to hide text on a page, such as HTML styles; and what is no
     document, such as the reason of a rejection or the model that a run reports. What `ord` installs directly from a pack that you trust is refused under `attest_globs` like

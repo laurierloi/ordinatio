@@ -4,7 +4,7 @@ use crate::*;
 use ordinatio_parser::{ParseWarning, conditional, peek, peek_uri, set_fields};
 use ordinatio_policy::{
     Action, Finding as SecretFinding, Hidden, HiddenKind, MetadataChange, authorize, check_metadata_change, check_promotion, find_encoding, find_hidden,
-    find_hidden_early, find_hidden_in_name, find_hidden_in_other, lint, scan_secret_bytes,
+    find_hidden_early, find_hidden_in_name, find_hidden_in_other, is_known_binary, lint, scan_secret_bytes,
 };
 
 #[derive(Default)]
@@ -657,6 +657,16 @@ impl<B: Backend> Engine<B> {
                 } else {
                     "Remove these characters. `ord lint <path>` lists them"
                 },
+            ));
+        }
+        // Nobody can say what a program finds in anything else.
+        let searched = self.is_markdown(path) || self.is_text_type(path) || std::str::from_utf8(bytes).is_ok();
+        if followed && !searched && self.described(path).is_none() && !is_known_binary(path, bytes) {
+            return Err(unprocessable(
+                "UnknownContent",
+                format!("`{path}` was not saved, because it is neither a text in UTF-8 nor a file of a known kind."),
+                "Others follow what is in this folder, so all of it has to be searched for text that nobody can see.",
+                "If it is a text, save it as UTF-8. Otherwise store it in another folder",
             ));
         }
         let encoding = found.iter().any(|h| h.kind == HiddenKind::Encoding);
