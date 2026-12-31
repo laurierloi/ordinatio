@@ -767,6 +767,26 @@ fn hidden_text_comes_to_light_wherever_it_enters() {
     fs::write(&f, wide(&format!("a\r\nb{tag}\r\n"))).unwrap();
     let t = l.no(&["sync"], "nobody can see");
     assert!(t.contains("U+E006D in line 2"), "{t}");
+    // The mark in front of UTF-8 hides nothing, neither from the check nor from whoever decides.
+    let trick = [&[0xFF, 0xFE], format!("Prices__in__euro{tag}").as_bytes()].concat();
+    fs::write(&f, &trick).unwrap();
+    l.no(&["sync"], "nobody can see");
+    l.no(&["lint", f.to_str().unwrap()], "U+E006D");
+    fs::create_dir_all(l.0.join("m/inbox/proposals")).unwrap();
+    fs::write(l.0.join("m/inbox/proposals/w.txt"), &trick).unwrap();
+    assert!(l.ok(&["push", "m"]).contains("U+E006D"));
+    let d = l.ok(&["digest", "--all"]);
+    assert!(d.lines().any(|x| x.contains("proposals/w.txt") && x.contains("U+E006D")), "{d}");
+    assert!(l.ord(&["promote", "work/inbox/proposals/w.txt", "--to", "canonical", "--attest-trust"]).1.contains("<U+E006D><U+E0061>"));
+    fs::write(&f, wide("Prices in \u{20AC}\r\n")).unwrap();
+    // The same words in another encoding are another file.
+    l.write("sync/files/work/w.txt", "\u{FEFF}abc\n");
+    l.ok(&["sync"]);
+    assert_eq!(l.ord(&["diff", "work/w.txt"]).0, 0);
+    fs::write(l.0.join("sync/files/work/w.txt"), wide("abc\n")).unwrap();
+    let (c, t) = l.ord(&["diff", "work/w.txt"]);
+    assert!(c == 2 && t.contains("different encodings"), "{t}");
+    l.ok(&["sync"]);
     // Without its mark, nothing says what it is.
     fs::write(&f, &wide("abc")[2..]).unwrap();
     l.no(&["sync"], "UTF-16");

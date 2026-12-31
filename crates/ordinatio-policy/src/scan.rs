@@ -4,6 +4,8 @@ use ordinatio_core::ErrorPayload;
 use ordinatio_core::json::Json;
 use std::borrow::Cow;
 
+use crate::hidden::hides_in_utf_8;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
     pub kind: &'static str,
@@ -118,13 +120,17 @@ pub fn scan_secrets(text: &str) -> Vec<Finding> {
 
 /// The text of a file, for reading and searching it. Some programs, such as spreadsheets, write
 /// UTF-16, and mark it in the first two bytes, which stay as U+FEFF. Whatever is no text in either
-/// encoding gets a sign for each part that cannot be read.
+/// encoding gets a sign for each part that cannot be read. Anyone can write the mark in front of
+/// UTF-8, so it does not count if that would keep hidden text from being found.
 pub fn file_text(b: &[u8]) -> Cow<'_, str> {
     let read: fn([u8; 2]) -> u16 = match b {
         [0xFF, 0xFE, ..] => u16::from_le_bytes,
         [0xFE, 0xFF, ..] => u16::from_be_bytes,
         _ => return String::from_utf8_lossy(b),
     };
+    if hides_in_utf_8(b) {
+        return String::from_utf8_lossy(b);
+    }
     let (units, rest) = b.as_chunks::<2>();
     let text = char::decode_utf16(units.iter().map(|u| read(*u))).collect::<Result<String, _>>();
     text.ok().filter(|_| rest.is_empty()).map_or_else(|| String::from_utf8_lossy(b), Cow::Owned)
@@ -140,10 +146,14 @@ pub fn scan_secret_bytes(b: &[u8]) -> Vec<Finding> {
         let units = b[2..].as_chunks::<2>().0.iter().map(|p| f(*p));
         char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<String>()
     };
-    match b {
-        [0xFF, 0xFE, ..] => return scan_secrets(&wide(u16::from_le_bytes)),
-        [0xFE, 0xFF, ..] => return scan_secrets(&wide(u16::from_be_bytes)),
-        _ => {}
+    // The mark can also stand in front of UTF-8, so both readings count.
+    let marked = match b {
+        [0xFF, 0xFE, ..] => scan_secrets(&wide(u16::from_le_bytes)),
+        [0xFE, 0xFF, ..] => scan_secrets(&wide(u16::from_be_bytes)),
+        _ => vec![],
+    };
+    if !marked.is_empty() {
+        return marked;
     }
     let mut found = scan_secrets(&String::from_utf8_lossy(b));
     if b.iter().any(|c| *c < 9) {

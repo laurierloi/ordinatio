@@ -1,6 +1,6 @@
 //! Finds text that a model reads and a person does not see (FR-30).
 
-use ordinatio_parser::conditional::prose_comments;
+use ordinatio_parser::conditional::{all_comments, prose_comments};
 use ordinatio_parser::yaml::{Value, parse_mapping};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -121,6 +121,19 @@ fn invisible(text: &str) -> Vec<(usize, char)> {
         }
     }
     out
+}
+
+/// Whether bytes that are said to be UTF-16 hide something from a program that reads them as
+/// UTF-8. Real UTF-16 is full of control characters then, and by chance has a soft hyphen or the
+/// like, but no longer characters and no two of them in a row.
+pub(crate) fn hides_in_utf_8(b: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(b);
+    let mut end = usize::MAX;
+    invisible(&text).into_iter().filter(|x| !x.1.is_control()).any(|(at, c)| {
+        let in_a_row = at == end;
+        end = at + c.len_utf8();
+        in_a_row || c.len_utf8() > 2
+    })
 }
 
 /// The beginning of a web address, as a page would read it: without `\\` and with `&#104;` as `h`.
@@ -304,8 +317,9 @@ fn escaped(text: &str) -> Vec<(usize, HiddenKind, char)> {
         for s in found {
             out.extend(invisible(s).into_iter().find(|x| !shown.contains(&x.1)).map(|x| (at(e.lines.start), HiddenKind::Invisible, x.1)));
             // One that is written out is found in the text itself, unless it is shown as code. Then
-            // it must not hide another one beside it. Lists show the value as one line.
-            let comment = || !written || !prose_comments(&format!("- {}", s.split_whitespace().collect::<Vec<_>>().join(" "))).is_empty();
+            // it must not hide another one beside it. Lists show the value as one line, in which
+            // conditions have no effect either.
+            let comment = || !written || !all_comments(&format!("- {}", s.split_whitespace().collect::<Vec<_>>().join(" "))).is_empty();
             if s.contains("<!--") && comment() {
                 out.push((at(e.lines.start), HiddenKind::Comment, ' '));
             }

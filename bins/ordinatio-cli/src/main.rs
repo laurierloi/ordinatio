@@ -803,7 +803,11 @@ fn diff_cmd(raw: &[String], g: &Global) -> Out {
 
 fn diff_output(old: &[u8], new: &[u8], from: String, to: String) -> Out {
     let t = diff::unified(&ordinatio_policy::file_text(old), &ordinatio_policy::file_text(new), &from, &to);
-    let same = t.is_empty();
+    // The same words in another encoding are still another file.
+    let raw = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let recoded = t.is_empty() && !diff::unified(&raw(old), &raw(new), &from, &to).is_empty();
+    let same = t.is_empty() && !recoded;
+    let t = if recoded { format!("{from} and {to} have the same text in different encodings.\n") } else { t };
     let j = obj(vec![("equal", Json::Bool(same)), ("from", Json::Str(from)), ("to", Json::Str(to)), ("diff", Json::Str(t.clone()))]);
     Ok(Output { text: if same { "No differences.\n".into() } else { t }, json: j, code: if same { 0 } else { 2 } })
 }
